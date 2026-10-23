@@ -73,7 +73,9 @@ Without them, the adapter concatenates the raw prelude residual and the raw recu
 | `concat` (default) | `Linear(2h, h)` applied to `[s, e]` | The Huginn adapter. Takase init covers it, and `recycling_adapter_bias` sets its bias. |
 | `af2` | `e + W · norm(s)` | The AlphaFold 2 and RFD4-Proteina recycle embedder. `norm` follows `norm_type` and has no bias. `W` is a bias-free `h × h` linear, initialised to zero. |
 
-With `af2` and `s_0 = 0`, `norm(s_0)` is zero, so the first iteration sees `e` exactly. Because `W` starts at zero, a new model gives the same output at every loop count, the output of the stack run once. `af2` requires `recycling_s0_noise_sigma: 0.0` and rejects `recycling_adapter_bias: true`. `W` trains with the matrix optimizer (Muon, NorMuon or NorDion2), as the adapter does.
+With `af2` and `s_0 = 0`, `norm(s_0)` is zero, so the first iteration sees `e` exactly. Because `W` starts at zero, every iteration of a new model sees `e`, so the model gives the same output at every loop count. Without the stage or sandwich norms, that is the output of the stack run once. `af2` requires `recycling_s0_noise_sigma: 0.0` and rejects `recycling_adapter_bias: true`. `W` trains with the matrix optimizer (Muon, NorMuon or NorDion2), as the adapter does.
+
+With `recycling_norm_e`, the `e` in `e + W · norm(s)` is the normed prelude output. `recycling_norm_state` norms the state after every iteration, and `af2` then norms it again inside the injection. The double norm is deliberate. It matches Proteina's recycle embedder, and it keeps `norm(s_0) = 0` whatever `norm_bias` says.
 
 ```yaml title="pretrain.yaml"
 model:
@@ -121,7 +123,7 @@ With `recycling_eval_state_diagnostics: true`, every eval step logs, for each it
 | `s_rms_iter{k}` | RMS of the state after iteration `k` | Growth across iterations means the carried state has no scale bound. |
 | `s_prenorm_rms_iter{k}` | RMS of the block output before `recycling_norm_state` (only when that norm is on) | The same growth signal, which the norm would otherwise hide. |
 | `s_delta_rel_iter{k}` | `‖s_k − s_{k−1}‖ / ‖s_k‖` | Shrinking toward 0 means the iteration converges. |
-| `adapter_state_ratio_iter{k}` | The state's term over the `e` term of the input `s_k` feeds next: `‖W_s s_k‖ / ‖W_e e‖` under `concat`, `‖W · norm(s_k)‖ / ‖e‖` under `af2` (`e` normed when `recycling_norm_e` is on) | Falling toward 0 means the model is learning to ignore its state. Under `af2` it is exactly 0 while `W` is at its zero init, so its rise tracks `W`'s growth. |
+| `adapter_state_ratio_iter{k}` | `‖W_s s_k‖ / ‖W_e e‖` under `concat`, `‖W · norm(s_k)‖ / ‖e‖` under `af2`. Both are the state's term over the `e` term of the next iteration's input, with `e` normed when `recycling_norm_e` is on. | Falling toward 0 means the model is learning to ignore its state. Under `af2` it is exactly 0 while `W` is at its zero init, so its rise tracks `W`'s growth. |
 
 `s_convergence_at_r` and `s_norm_final` repeat the last iteration's `s_delta_rel` and `s_rms`. Padding tokens are excluded. Training steps compute none of this.
 

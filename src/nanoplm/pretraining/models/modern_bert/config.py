@@ -198,7 +198,12 @@ class ModernBertConfig:
     # Linear(2h, h) adapter on [s, e]. 'af2' = AF2/Proteina recycle embedder
     # u = e + W norm(s): a bias-free norm of norm_type and a bias-free,
     # zero-init W, so with s_0 = 0 the first iteration (and every iteration at
-    # init) is the plain network. af2 requires recycling_s0_noise_sigma: 0.0.
+    # init) reads e exactly, and a new model gives the same output at every
+    # loop count. With no stage or sandwich norms that output is the plain
+    # network's. e is the normed one under recycling_norm_e; under
+    # recycling_norm_state, af2's norm(s) norms the already-normed state again
+    # (deliberate, see ModernBertModel._inject). af2 requires
+    # recycling_s0_noise_sigma: 0.0.
     recycling_injection: Literal["concat", "af2"] = "concat"
 
     # Loopie layer-loop (arXiv 2607.16051): every stored layer is applied

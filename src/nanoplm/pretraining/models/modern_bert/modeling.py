@@ -1917,6 +1917,13 @@ class ModernBertModel(nn.Module):
         iteration, so W and the norm stay in the graph at every r, r = 1
         included (FSDP2's reduce-scatter breaks on a parameter that is used
         only on some steps). concat: the Huginn adapter on ``[s_prev, e]``.
+
+        ``e`` is already normed when recycling_norm_e is on, and ``s_prev``
+        already went through recycle_state_norm when recycling_norm_state is
+        on. af2 then norms the state a second time, with its own bias-free
+        recycle_norm. That is deliberate. It matches Proteina's recycle
+        embedder, it keeps norm(s_0 = 0) = 0 whatever norm_bias says, and the
+        second norm costs nothing, since W sets the injected scale either way.
         """
         if self.recycle_proj is not None:
             return e + self.recycle_proj(self.recycle_norm(s_prev))
