@@ -63,6 +63,7 @@ Two off-by-default flags add Huginn's stage-level norms, using the model's `norm
 Without them, the adapter concatenates the raw prelude residual and the raw recurrent residual, which need not share a scale with each other or with `s_0`.
 
 [`recycling_sandwich_norm`](/nanoplm/reference/pretrain/#pretrain-model-recycling_sandwich_norm) (default `none`) turns layers into Huginn's sandwich block. Each one keeps its pre-norms and adds a norm on each residual sum: `x = n2(x + attn(n1(x)))`, then `x = n4(x + mlp(n3(x)))`. `recurrent` does this for the recurrent block's layers only, and `all` for every layer. It adds two norms per layer application, so it costs step time.
+
 ## Choose the recycle injection
 
 [`recycling_injection`](/nanoplm/reference/pretrain/#pretrain-model-recycling_injection) sets how each iteration combines the carried state `s` with the prelude output `e`.
@@ -120,7 +121,7 @@ With `recycling_eval_state_diagnostics: true`, every eval step logs, for each it
 | `s_rms_iter{k}` | RMS of the state after iteration `k` | Growth across iterations means the carried state has no scale bound. |
 | `s_prenorm_rms_iter{k}` | RMS of the block output before `recycling_norm_state` (only when that norm is on) | The same growth signal, which the norm would otherwise hide. |
 | `s_delta_rel_iter{k}` | `‖s_k − s_{k−1}‖ / ‖s_k‖` | Shrinking toward 0 means the iteration converges. |
-| `adapter_state_ratio_iter{k}` | `‖W_s s_k‖ / ‖W_e e‖`: the state's share of the adapter input it feeds next | Falling toward 0 means the model is learning to ignore its state. |
+| `adapter_state_ratio_iter{k}` | The state's term over the `e` term of the input `s_k` feeds next: `‖W_s s_k‖ / ‖W_e e‖` under `concat`, `‖W · norm(s_k)‖ / ‖e‖` under `af2` (`e` normed when `recycling_norm_e` is on) | Falling toward 0 means the model is learning to ignore its state. Under `af2` it is exactly 0 while `W` is at its zero init, so its rise tracks `W`'s growth. |
 
 `s_convergence_at_r` and `s_norm_final` repeat the last iteration's `s_delta_rel` and `s_rms`. Padding tokens are excluded. Training steps compute none of this.
 

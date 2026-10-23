@@ -114,7 +114,10 @@ def state_diagnostics_payload(stats: torch.Tensor, row_names, *, with_prenorm: b
     fills the two dashboard keys: ``s_convergence_at_r`` (relative change of
     the state at the last iteration) and ``s_norm_final`` (its RMS).
     ``s_prenorm_rms`` is emitted only with ``with_prenorm`` (the state norm is
-    on); otherwise it equals ``s_rms``.
+    on); otherwise it equals ``s_rms``. ``adapter_state_ratio_iter{k}`` is the
+    state term over the e term of the next injection, for either
+    ``recycling_injection``: ``||W_s s_k|| / ||W_e e||`` under concat,
+    ``||W norm(s_k)|| / ||e||`` under af2 (0 while W is at its zero init).
     """
     rows = dict(zip(row_names, stats.detach().double().cpu()))
     count = rows["count"]

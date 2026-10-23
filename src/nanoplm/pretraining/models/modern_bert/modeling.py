@@ -2114,7 +2114,7 @@ class ModernBertModel(nn.Module):
         # Eval-only: training steps never pay for the stats, and this body is
         # eager, so the check adds nothing to any compiled graph.
         track = self.state_stats is not None and not self.training
-        w_e_e = self._adapter_e_norm(e, token_mask) if track else None
+        w_e_e = self._inject_e_norm(e, token_mask) if track else None
         k = 0  # iteration index across both phases (column k = iteration k + 1)
         with torch.no_grad():
             for _ in range(no_grad_steps):
@@ -2142,15 +2142,21 @@ class ModernBertModel(nn.Module):
 
     @torch.compiler.disable
     @torch.no_grad()
-    def _adapter_e_norm(
+    def _inject_e_norm(
         self, e: torch.Tensor, token_mask: Optional[torch.Tensor]
     ) -> torch.Tensor:
-        """||W_e e||, the e-half of the adapter applied to e (fixed per forward)."""
+        """Norm of the e term of ``_inject``'s output (fixed per forward).
+
+        concat: ||W_e e||, the e-half of the adapter applied to e. af2: ||e||,
+        since u = e + W norm(s). ``e`` is the injected one, after
+        recycle_e_norm when that is on.
+        """
+        rows = self._valid_rows(e, token_mask)
+        if self.recycle_proj is not None:
+            return torch.linalg.vector_norm(rows, dtype=torch.float32)
         h = self.config.hidden_size
         w_e = self.adapter.weight[:, h:]
-        return torch.linalg.vector_norm(
-            F.linear(self._valid_rows(e, token_mask), w_e), dtype=torch.float32
-        )
+        return torch.linalg.vector_norm(F.linear(rows, w_e), dtype=torch.float32)
 
     @torch.compiler.disable
     @torch.no_grad()
@@ -2169,8 +2175,11 @@ class ModernBertModel(nn.Module):
           1 s_prenorm_rms RMS of the block output before recycle_state_norm
                           (equal to row 0 without the norm)
           2 delta_rel     ||s_k - s_{k-1}|| / ||s_k||
-          3 state_ratio   ||W_s s_k|| / ||W_e e||, the state's share of the
-                          adapter input it feeds (iteration k + 1's)
+          3 state_ratio   ||state term|| / ||e term|| of the input s_k feeds
+                          (iteration k + 1's ``_inject``): concat
+                          ||W_s s_k|| / ||W_e e||, af2 ||W norm(s_k)|| / ||e||.
+                          Under af2 it is exactly 0 while W is at its zero
+                          init, so it also tracks W's growth.
           4 count
         Sums per forward; the reader divides by the count. fp32 norms (a bf16
         difference cannot resolve sub-percent changes), no ``.item()``.
@@ -2197,9 +2206,12 @@ class ModernBertModel(nn.Module):
         delta_rel = torch.linalg.vector_norm(
             new.float() - prev.float()
         ) / new_norm.clamp_min(1e-30)
-        w_s = self.adapter.weight[:, :h]
+        if self.recycle_proj is not None:
+            state_term = self.recycle_proj(self.recycle_norm(new))
+        else:
+            state_term = F.linear(new, self.adapter.weight[:, :h])
         state_ratio = torch.linalg.vector_norm(
-            F.linear(new, w_s), dtype=torch.float32
+            state_term, dtype=torch.float32
         ) / w_e_e.clamp_min(1e-30)
         stats[:, k] += torch.stack(
             [s_rms, prenorm_rms, delta_rel, state_ratio, torch.ones_like(s_rms)]
