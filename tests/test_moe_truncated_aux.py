@@ -74,11 +74,11 @@ def test_truncated_bptt_averages_aux_over_grad_enabled_iterations():
 
     assert [g for g, _ in seen] == [False, False, True, True]
     assert moe.last_aux_count.item() == 4
-    assert moe.last_aux_count_graded.item() == 2
+    assert moe.last_aux_count_nograd.item() == 2
     aux, z = moe.aux_loss_terms()
     expected = torch.stack([a for g, a in seen if g]).mean()
     torch.testing.assert_close(aux, expected)
-    assert torch.equal(z, moe.last_z_loss_graded / 2)
+    torch.testing.assert_close(z, (moe.last_z_loss - moe.last_z_loss_nograd) / 2)
     assert aux.requires_grad
 
 
@@ -115,7 +115,7 @@ def test_without_truncation_the_fold_is_bitwise_the_all_execution_mean(arch, fwd
     new_fold = model._moe_aux_loss()
     assert torch.equal(new_fold, old_fold)
     for m in moes:
-        assert torch.equal(m.last_aux_count_graded, m.last_aux_count)
+        assert m.last_aux_count_nograd is None
         assert torch.equal(m.aux_loss_terms()[1], m.last_z_loss / m.last_aux_count)
     gates = [m.router.gate.weight for m in moes]
     old_g = torch.autograd.grad(old_fold, gates, retain_graph=True)
@@ -131,8 +131,10 @@ def test_loopie_truncation_averages_over_the_graded_repeat():
     for m in model.modules():
         if isinstance(m, MoELayer):
             assert m.last_aux_count.item() == 2
-            assert m.last_aux_count_graded.item() == 1
-            assert torch.equal(m.aux_loss_terms()[0], m.last_aux_loss_graded / 1)
+            assert m.last_aux_count_nograd.item() == 1
+            torch.testing.assert_close(
+                m.aux_loss_terms()[0], m.last_aux_loss - m.last_aux_loss_nograd
+            )
 
 
 def test_eval_keeps_the_all_execution_mean():
@@ -140,7 +142,7 @@ def test_eval_keeps_the_all_execution_mean():
     with torch.no_grad():
         _forward(model, loop_count=4, recycling_bptt=2)
     moe = _recurrent_moe(model)
-    assert moe.last_aux_count_graded.item() == 0
+    assert moe.last_aux_count_nograd is None  # eval never sums apart
     aux, z = moe.aux_loss_terms()
     assert torch.equal(aux, moe.last_aux_loss / moe.last_aux_count)
     assert torch.equal(z, moe.last_z_loss / moe.last_aux_count)
@@ -151,9 +153,43 @@ def test_train_mode_forward_without_grad_falls_back_to_all_executions():
     with torch.no_grad():
         _forward(model, loop_count=4, recycling_bptt=2)
     moe = _recurrent_moe(model)
-    assert moe.last_aux_count_graded.item() == 0
+    assert moe.last_aux_count_nograd.item() == 4
     aux, _ = moe.aux_loss_terms()
     assert torch.equal(aux, moe.last_aux_loss / moe.last_aux_count)
+
+
+@pytest.mark.parametrize("arch,fwd", [
+    ("huginn_full_bptt", dict(loop_count=3, recycling_bptt=8)),
+    ("huginn_k_equals_r", dict(loop_count=3, recycling_bptt=3)),
+    ("loopie_full", {}),
+])
+def test_fully_graded_forward_keeps_a_single_differentiable_aux_chain(arch, fwd):
+    # Regression for the v8 Huginn smoke crash (experiments/loop-imp-v8-huginn/NOTES.md,
+    # "Smoke crash debug"). d59d027 kept a second grad-carrying running sum of
+    # aux next to `last_aux_loss`, so every MoE layer of the compiled recurrent
+    # step returned one more differentiable output. On GPU under torch.compile
+    # that corrupted the MoE input gradient of the recurrent step: NaN or 5-115x
+    # grad norms from step 1, then a router index assert on the NaN weights.
+    # Eager and CPU-compiled runs were clean, so the CPU-checkable invariant is
+    # structural: when every execution has grad, the bookkeeping is exactly the
+    # single chain master compiled (one grad-carrying tensor, nothing summed
+    # apart). GPU repro: 1 GPU, grad_accum 4 (global_batch_tokens 262144) on
+    # smoke_v8_h0.yaml, debug/dbg_h0_ga4.yaml, job 2478070.
+    kw = dict(_HUGINN) if arch.startswith("huginn") else dict(
+        num_hidden_layers=2, use_loopie=True, loopie_loop_count=2)
+    model = _model(**kw).train()
+    _forward(model, **fwd)
+    moes = [m for m in model.modules() if isinstance(m, MoELayer)]
+    assert moes
+    for m in moes:
+        with_grad = sorted(
+            n for n, v in vars(m).items() if torch.is_tensor(v) and v.requires_grad
+        )
+        assert with_grad == ["last_aux_loss"], with_grad
+        assert m.last_aux_loss_nograd is None
+        assert m.last_z_loss_nograd is None
+        assert m.last_aux_count_nograd is None
+        assert torch.equal(m.aux_loss_terms()[0], m.last_aux_loss / m.last_aux_count)
 
 
 def test_expert_counts_still_sum_over_every_execution():

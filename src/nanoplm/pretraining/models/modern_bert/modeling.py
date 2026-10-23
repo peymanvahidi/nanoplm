@@ -3078,9 +3078,9 @@ class ModernBertForMaskedLM(nn.Module):
                     _module.last_aux_loss = None
                     _module.last_z_loss = None
                     _module.last_aux_count = None
-                    _module.last_aux_loss_graded = None
-                    _module.last_z_loss_graded = None
-                    _module.last_aux_count_graded = None
+                    _module.last_aux_loss_nograd = None
+                    _module.last_z_loss_nograd = None
+                    _module.last_aux_count_nograd = None
                     _module.valid_token_count = num_valid_tokens
 
         # ---- static packed path (pre-flattened by collator) ---------------

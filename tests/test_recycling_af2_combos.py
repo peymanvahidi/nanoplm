@@ -368,10 +368,10 @@ def test_af2_moe_aux_averages_over_grad_enabled_iterations():
                 loop_count=4, recycling_bptt=2)
     hook.remove()
     assert graded == [False, False, True, True]
-    assert moe.last_aux_count.item() == 4 and moe.last_aux_count_graded.item() == 2
+    assert moe.last_aux_count.item() == 4 and moe.last_aux_count_nograd.item() == 2
     aux, z = moe.aux_loss_terms()
-    assert torch.equal(aux, moe.last_aux_loss_graded / 2)
-    assert torch.equal(z, moe.last_z_loss_graded / 2)
+    torch.testing.assert_close(aux, (moe.last_aux_loss - moe.last_aux_loss_nograd) / 2)
+    torch.testing.assert_close(z, (moe.last_z_loss - moe.last_z_loss_nograd) / 2)
     (out.loss + model._moe_aux_loss()).backward()
     assert torch.count_nonzero(moe.router.gate.weight.grad) > 0
     assert torch.count_nonzero(model.model.recycle_proj.weight.grad) > 0
