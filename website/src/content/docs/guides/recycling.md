@@ -51,7 +51,7 @@ With `P = 0`, layer 0 opens the recurrent block and reads the injected state on 
 
 Two more knobs follow the Huginn paper and are fine at their defaults: `recycling_adapter_bias` (`false`), `recycling_s0_noise_sigma`, and `recycling_use_takase_init` (`true`).
 
-The initial state `s_0` is noise of scale `recycling_s0_noise_sigma`, drawn fresh on every training step. Outside training (eval, zero-shot scoring) it is not redrawn: it comes from one noise table seeded by [`recycling_eval_s0_seed`](/nanoplm/reference/pretrain/#pretrain-model-recycling_eval_s0_seed) (default `0`) and indexed by token position. Repeated eval passes therefore agree, and a sequence gets the same `s_0` whatever batch it lands in. `recycling_s0_noise_sigma: 0` starts from `s_0 = 0` instead.
+The initial state `s_0` is noise of scale `recycling_s0_noise_sigma`, drawn fresh on every training step. Outside training (eval, zero-shot scoring) it is not redrawn: it comes from one noise table seeded by [`recycling_eval_s0_seed`](/nanoplm/reference/pretrain/#pretrain-model-recycling_eval_s0_seed) (default `0`) and indexed by token position. Repeated eval passes therefore agree, and a sequence gets the same `s_0` whatever batch it lands in. `torch.manual_seed` has no effect on this table, so a tool that averages a score over several eval `s_0` draws has to vary `recycling_eval_s0_seed` instead: set it on the loaded model's `model.config` between forwards. `recycling_s0_noise_sigma: 0` starts from `s_0 = 0` instead.
 
 Two off-by-default flags add Huginn's stage-level norms, using the model's `norm_type`, `norm_eps` and `norm_bias`:
 

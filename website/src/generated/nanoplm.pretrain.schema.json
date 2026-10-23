@@ -601,7 +601,7 @@
           "type": "integer",
           "default": 0,
           "x-nanoplm-group": "Recycling / Huginn looping (pure_torch only)",
-          "description": "eval s\u2080: one seeded noise table by position (same s\u2080 every eval forward)",
+          "description": "eval s\u2080: one seeded noise table by position (same s\u2080 every eval forward); vary this, not torch.manual_seed, to redraw it",
           "x-nanoplm-visible-when": {
             "field": "recycling_loop_count",
             "op": ">",

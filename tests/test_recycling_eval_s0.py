@@ -90,6 +90,25 @@ def test_the_seed_selects_the_table():
     assert torch.equal(a._initial_state(e, None), _model().model.eval()._initial_state(e, None))
 
 
+def test_changing_the_seed_on_a_live_model_redraws_eval_s0():
+    """A tool that averages over eval s0 draws sets the seed between forwards."""
+    model = _model(recycling_eval_s0_seed=0).eval()
+    assert model.config is model.model.config  # the object the encoder reads
+    ids = _ids()
+    mask = torch.ones_like(ids)
+    with torch.no_grad():
+        first = model(input_ids=ids, attention_mask=mask).logits
+        model.config.recycling_eval_s0_seed = 1
+        reseeded = model(input_ids=ids, attention_mask=mask).logits
+        fresh = _model(recycling_eval_s0_seed=1).eval()(input_ids=ids, attention_mask=mask).logits
+        model.config.recycling_eval_s0_seed = 0
+        back = model(input_ids=ids, attention_mask=mask).logits
+    assert not torch.equal(first, reseeded)
+    assert torch.equal(reseeded, fresh)
+    assert torch.equal(back, first)
+    # One table per (device, dtype), redrawn on a seed change rather than kept per seed.
+    assert len(model.model.__dict__["_eval_s0_tables"]) == 1
+
 def test_zero_sigma_gives_a_zero_state_in_eval():
     enc = _model(recycling_s0_noise_sigma=0.0).model.eval()
     assert torch.equal(enc._initial_state(torch.ones(2, 5, H), None), torch.zeros(2, 5, H))

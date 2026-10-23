@@ -179,6 +179,8 @@ class ModernBertConfig:
     # s0 at the same position: repeated evals agree, and the categorical
     # Jacobian's WT and mutant forwards share s0. This changes eval numbers of
     # noise-s0 models against the old unseeded per-forward draw, on purpose.
+    # torch.manual_seed does not reach this table: a tool that averages over
+    # eval s0 draws must vary this seed instead, on the live model.config.
     # Unused when recycling_s0_noise_sigma is 0.
     recycling_eval_s0_seed: int = 0
     recycling_use_takase_init: bool = True    # Overrides wo_init for recurrent block; rescales Wo by sqrt(1/(5·h·l))

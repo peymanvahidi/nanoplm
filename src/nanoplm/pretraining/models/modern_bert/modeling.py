@@ -2033,7 +2033,10 @@ class ModernBertModel(nn.Module):
         ``position_ids`` on the varlen path (``e`` is (T, h)), rows ``0..S-1``
         broadcast over the batch on the SDPA path (``e`` is (B, S, h)). The
         draw does not touch the global RNG, so an eval pass no longer shifts
-        the training stream that follows it.
+        the training stream that follows it. ``torch.manual_seed`` therefore has
+        no effect on eval s0: to evaluate under another draw, set
+        ``config.recycling_eval_s0_seed`` (``model.config`` of the MLM, which
+        the encoder shares, not ``model_config``) before the next forward.
         """
         sigma = self.config.recycling_s0_noise_sigma
         if self.training:
@@ -2050,20 +2053,25 @@ class ModernBertModel(nn.Module):
     def _eval_s0_table(self, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
         """The (max_position_embeddings, h) N(0, 1) table behind eval s0.
 
-        Drawn once on the CPU from its own generator, so the values do not
-        depend on the device or on the batch, then cached per (device, dtype)
-        in a plain attribute: no state_dict key and nothing for FSDP2 to shard.
+        Drawn on the CPU from its own generator, so the values do not depend on
+        the device or on the batch, then cached per (device, dtype) in a plain
+        attribute: no state_dict key and nothing for FSDP2 to shard. Each entry
+        remembers the seed and shape it was drawn for and is redrawn when the
+        config no longer matches, so a seed sweep holds one table, not one per seed.
         """
+        spec = (
+            int(self.config.recycling_eval_s0_seed),
+            int(self.config.max_position_embeddings),
+            int(self.config.hidden_size),
+        )
         cache = self.__dict__.setdefault("_eval_s0_tables", {})
         key = (device, dtype)
-        if key not in cache:
-            gen = torch.Generator().manual_seed(int(self.config.recycling_eval_s0_seed))
-            table = torch.randn(
-                self.config.max_position_embeddings, self.config.hidden_size,
-                generator=gen, dtype=torch.float32,
-            )
-            cache[key] = table.to(device=device, dtype=dtype)
-        return cache[key]
+        if key not in cache or cache[key][0] != spec:
+            seed, max_pos, hidden = spec
+            gen = torch.Generator().manual_seed(seed)
+            table = torch.randn(max_pos, hidden, generator=gen, dtype=torch.float32)
+            cache[key] = (spec, table.to(device=device, dtype=dtype))
+        return cache[key][1]
 
     @torch._dynamo.disable(recursive=False)
     def _drive_recurrence(
