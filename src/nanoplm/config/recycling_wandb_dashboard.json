@@ -17,7 +17,8 @@
         "recycling/diagnostics/adapter_w_grad_rms",
         "recycling/diagnostics/s_convergence_at_r",
         "recycling/diagnostics/s_norm_final"
-      ]
+      ],
+      "panel_keys_wildcard": "recycling/diagnostics/*_iter*"
     },
     {
       "name": "Recycling — In-Loop Eval",

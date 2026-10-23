@@ -41,7 +41,7 @@ def visibility_gates() -> dict:
     # one condition, not "either looping mechanism".
     for f in ("recycling_bptt", "recycling_loop_count_sampling", "recycling_loop_count_sigma",
               "recycling_loop_count_curriculum", "recycling_loop_count_curriculum_steps",
-              "recycling_loop_count_max",
+              "recycling_loop_count_max", "recycling_eval_state_diagnostics",
               "recycling_num_prelude_layers", "recycling_num_coda_layers",
               "recycling_adapter_bias", "recycling_s0_noise_sigma", "recycling_eval_s0_seed",
               "recycling_use_takase_init", "recycling_norm_e", "recycling_norm_state"):

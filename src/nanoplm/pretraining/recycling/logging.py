@@ -4,7 +4,9 @@ Per spec §6:
   - recycling/training:    sampled_r (per step), curriculum_k_t (per step),
                            r_distribution (Histogram, per logging_steps)
   - recycling/diagnostics: adapter_w_rms, adapter_w_grad_rms (per logging_steps),
-                           s_convergence_at_r, s_norm_final (per eval_steps)
+                           s_convergence_at_r, s_norm_final and the per-iteration
+                           *_iter{k} state stats (per eval_steps, opt-in through
+                           pretraining.recycling_eval_state_diagnostics)
   - recycling/eval_inloop: per-r in-loop eval losses (per eval_steps)
 """
 
@@ -99,4 +101,43 @@ def inloop_eval_payload(losses_by_r: dict) -> dict:
     }
     for r, loss in losses_by_r.items():
         payload[f"recycling/eval_inloop/inloop_eval_loss_at_r{r}"] = loss
+    return payload
+
+
+def state_diagnostics_payload(stats: torch.Tensor, row_names, *, with_prenorm: bool) -> dict:
+    """Per-iteration recurrent-state stats from one in-loop eval pass.
+
+    ``stats`` is ``ModernBertModel.state_stats`` after the pass, summed over
+    eval batches and all-reduced over ranks: one column per iteration k, rows
+    named by ``row_names`` (``modeling.STATE_STATS_ROWS``), the last one the
+    count. Each column is divided by its count. The final iteration also
+    fills the two dashboard keys: ``s_convergence_at_r`` (relative change of
+    the state at the last iteration) and ``s_norm_final`` (its RMS).
+    ``s_prenorm_rms`` is emitted only with ``with_prenorm`` (the state norm is
+    on); otherwise it equals ``s_rms``.
+    """
+    rows = dict(zip(row_names, stats.detach().double().cpu()))
+    count = rows["count"]
+    payload: dict = {}
+    last = None
+    for col in range(count.shape[0]):
+        n = float(count[col])
+        if n <= 0:
+            continue
+        k = col + 1
+        payload[f"recycling/diagnostics/s_rms_iter{k}"] = float(rows["s_rms"][col]) / n
+        if with_prenorm:
+            payload[f"recycling/diagnostics/s_prenorm_rms_iter{k}"] = (
+                float(rows["s_prenorm_rms"][col]) / n
+            )
+        payload[f"recycling/diagnostics/s_delta_rel_iter{k}"] = float(rows["delta_rel"][col]) / n
+        payload[f"recycling/diagnostics/adapter_state_ratio_iter{k}"] = (
+            float(rows["state_ratio"][col]) / n
+        )
+        last = k
+    if last is not None:
+        payload["recycling/diagnostics/s_convergence_at_r"] = (
+            payload[f"recycling/diagnostics/s_delta_rel_iter{last}"]
+        )
+        payload["recycling/diagnostics/s_norm_final"] = payload[f"recycling/diagnostics/s_rms_iter{last}"]
     return payload

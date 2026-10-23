@@ -1719,6 +1719,10 @@ def _block_owns_layer_checkpoint(block: nn.Module, loop_count=None) -> bool:
     return bool(fn()) if callable(fn) else False
 
 
+# Row names of ModernBertModel.state_stats (see _accum_state_stats).
+STATE_STATS_ROWS = ("s_rms", "s_prenorm_rms", "delta_rel", "state_ratio", "count")
+
+
 class ModernBertModel(nn.Module):
     def __init__(self, config: ModernBertConfig):
         super().__init__()
@@ -1788,6 +1792,14 @@ class ModernBertModel(nn.Module):
             if _recycling and config.recycling_norm_state
             else None
         )
+
+        # fp32 [STATE_STATS_ROWS, n_iters] per-iteration state stats; installed
+        # by the pipeline around one in-loop eval pass (plain attribute, no
+        # state_dict key), None otherwise. See _accum_state_stats.
+        self.state_stats: Optional[torch.Tensor] = None
+        # The block output before recycle_state_norm, stashed per iteration
+        # while state_stats is installed.
+        self._state_prenorm: Optional[torch.Tensor] = None
 
         if config.use_resid_lambdas:
             self.resid_lambdas = nn.Parameter(torch.ones(config.num_hidden_layers))
@@ -1896,6 +1908,8 @@ class ModernBertModel(nn.Module):
                 prores_alpha=prores_alphas[P + i],
             )
         if self.recycle_state_norm is not None:
+            if self.state_stats is not None:
+                self._state_prenorm = u
             u = self.recycle_state_norm(u)
         return u
 
@@ -1937,6 +1951,8 @@ class ModernBertModel(nn.Module):
                 prores_alpha=prores_alphas[P + i],
             )
         if self.recycle_state_norm is not None:
+            if self.state_stats is not None:
+                self._state_prenorm = u
             u = self.recycle_state_norm(u)
         return u
 
@@ -1991,6 +2007,7 @@ class ModernBertModel(nn.Module):
         r,
         K,
         step_fn,
+        token_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """Run r iterations of the recurrent block in eager Python.
 
@@ -2028,18 +2045,106 @@ class ModernBertModel(nn.Module):
         phase (K iterations) so truncated BPTT only retains gradients for
         the last K iters. ``e`` is NOT detached so prelude params still
         receive gradients through the in-graph iters.
+
+        ``token_mask`` marks the real tokens of the SDPA path's padded layout;
+        only the eval state stats read it.
         """
         r = int(r.item()) if isinstance(r, torch.Tensor) else int(r)
         K = int(K.item()) if isinstance(K, torch.Tensor) else int(K)
         no_grad_steps = max(0, r - K)
+        # Eval-only: training steps never pay for the stats, and this body is
+        # eager, so the check adds nothing to any compiled graph.
+        track = self.state_stats is not None and not self.training
+        w_e_e = self._adapter_e_norm(e, token_mask) if track else None
+        k = 0  # iteration index across both phases (column k = iteration k + 1)
         with torch.no_grad():
             for _ in range(no_grad_steps):
-                s = step_fn(e, s)
+                s_new = step_fn(e, s)
+                if track:
+                    self._accum_state_stats(k, w_e_e, s, s_new, token_mask)
+                s = s_new
+                k += 1
         if no_grad_steps > 0:
             s = s.detach()
         for _ in range(r - no_grad_steps):
-            s = step_fn(e, s)
+            s_new = step_fn(e, s)
+            if track:
+                self._accum_state_stats(k, w_e_e, s, s_new, token_mask)
+            s = s_new
+            k += 1
         return s
+
+    @staticmethod
+    def _valid_rows(t: torch.Tensor, token_mask: Optional[torch.Tensor]) -> torch.Tensor:
+        """(N, h) rows of real tokens: drop SDPA padding, flatten the rest."""
+        if token_mask is not None:
+            return t[token_mask.bool()]
+        return t.reshape(-1, t.shape[-1])
+
+    @torch.compiler.disable
+    @torch.no_grad()
+    def _adapter_e_norm(
+        self, e: torch.Tensor, token_mask: Optional[torch.Tensor]
+    ) -> torch.Tensor:
+        """||W_e e||, the e-half of the adapter applied to e (fixed per forward)."""
+        h = self.config.hidden_size
+        w_e = self.adapter.weight[:, h:]
+        return torch.linalg.vector_norm(
+            F.linear(self._valid_rows(e, token_mask), w_e), dtype=torch.float32
+        )
+
+    @torch.compiler.disable
+    @torch.no_grad()
+    def _accum_state_stats(
+        self,
+        k: int,
+        w_e_e: torch.Tensor,
+        s_prev: torch.Tensor,
+        s_new: torch.Tensor,
+        token_mask: Optional[torch.Tensor],
+    ) -> None:
+        """Add iteration ``k``'s (0-based) state stats into ``self.state_stats[:, k]``.
+
+        Rows (see ``STATE_STATS_ROWS``), over real tokens only:
+          0 s_rms         RMS(s_k), the carried state (after recycle_state_norm)
+          1 s_prenorm_rms RMS of the block output before recycle_state_norm
+                          (equal to row 0 without the norm)
+          2 delta_rel     ||s_k - s_{k-1}|| / ||s_k||
+          3 state_ratio   ||W_s s_k|| / ||W_e e||, the state's share of the
+                          adapter input it feeds (iteration k + 1's)
+          4 count
+        Sums per forward; the reader divides by the count. fp32 norms (a bf16
+        difference cannot resolve sub-percent changes), no ``.item()``.
+
+        ``@torch.compiler.disable`` (recursive) because the caller is only
+        ``recursive=False``-disabled: without it this would compile as its own
+        frame and specialize on the int ``k``. Called from that eager driver
+        only, so it never breaks a compiled frame.
+        """
+        stats = self.state_stats
+        if k >= stats.shape[1]:
+            return
+        h = self.config.hidden_size
+        prenorm = self._state_prenorm if self._state_prenorm is not None else s_new
+        self._state_prenorm = None
+        new = self._valid_rows(s_new, token_mask)
+        prev = self._valid_rows(s_prev, token_mask)
+        new_norm = torch.linalg.vector_norm(new, dtype=torch.float32)
+        n = float(new.numel())
+        s_rms = new_norm / math.sqrt(n)
+        prenorm_rms = torch.linalg.vector_norm(
+            self._valid_rows(prenorm, token_mask), dtype=torch.float32
+        ) / math.sqrt(n)
+        delta_rel = torch.linalg.vector_norm(
+            new.float() - prev.float()
+        ) / new_norm.clamp_min(1e-30)
+        w_s = self.adapter.weight[:, :h]
+        state_ratio = torch.linalg.vector_norm(
+            F.linear(new, w_s), dtype=torch.float32
+        ) / w_e_e.clamp_min(1e-30)
+        stats[:, k] += torch.stack(
+            [s_rms, prenorm_rms, delta_rel, state_ratio, torch.ones_like(s_rms)]
+        ).to(stats.dtype)
 
     def _apply_takase_init(self) -> None:
         """Huginn §4.1 Takase spike init applied to the recurrent block + adapter.
@@ -2484,7 +2589,7 @@ class ModernBertModel(nn.Module):
                     repo_active=repo_active,
                     prores_alphas=prores_alphas,
                 )
-            s = self._drive_recurrence(e, s, r, K, _step_sdpa)
+            s = self._drive_recurrence(e, s, r, K, _step_sdpa, token_mask=attention_mask)
 
             P_count = self.config.recycling_num_prelude_layers
             R_count = len(self.recurrent_layers)

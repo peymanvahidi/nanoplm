@@ -91,6 +91,7 @@ pretraining.recycling_loop_count_max:
   minimum: 1
   backend: [pure_torch]
   advanced: true
+pretraining.recycling_eval_state_diagnostics: { backend: [pure_torch], advanced: true }
 pretraining.recycling_pretraining_eval_loop_counts:
   type: [array, "null"]
   items: { type: integer }

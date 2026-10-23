@@ -85,6 +85,20 @@ pretraining:
 | [`recycling_loop_count_max`](/nanoplm/reference/pretrain/#pretrain-pretraining-recycling_loop_count_max) | `null` | Clamps every sampled loop count. The log-normal Poisson tail is long: at a mean of 4, the 99th percentile is 12 and the largest of a million draws was 42. Must be at least `recycling_loop_count`. |
 | [`loopie_loop_count_jitter`](/nanoplm/reference/pretrain/#pretrain-pretraining-loopie_loop_count_jitter) | `0` | Half-width of the `uniform` support, between 1 and `recycling_loop_count - 1`. Must stay `0` for the other sampling modes. Shared with Loopie, where it sets the stochastic depth. |
 | [`recycling_pretraining_eval_loop_counts`](/nanoplm/reference/pretrain/#pretrain-pretraining-recycling_pretraining_eval_loop_counts) | `null` | A list, e.g. `[1, 4]`, evaluates at several depths each eval step: the cheapest way to see whether extra loops are actually buying accuracy. |
+| [`recycling_eval_state_diagnostics`](/nanoplm/reference/pretrain/#pretrain-pretraining-recycling_eval_state_diagnostics) | `false` | Logs per-iteration stats of the recurrent state from one eval pass per eval step (at the trained loop count, or the largest swept one). See below. |
+
+### Watch the recurrent state
+
+With `recycling_eval_state_diagnostics: true`, every eval step logs, for each iteration `k` of the eval pass, under `recycling/diagnostics/`:
+
+| Key | What it measures | What to look for |
+| --- | --- | --- |
+| `s_rms_iter{k}` | RMS of the state after iteration `k` | Growth across iterations means the carried state has no scale bound. |
+| `s_prenorm_rms_iter{k}` | RMS of the block output before `recycling_norm_state` (only when that norm is on) | The same growth signal, which the norm would otherwise hide. |
+| `s_delta_rel_iter{k}` | `‖s_k − s_{k−1}‖ / ‖s_k‖` | Shrinking toward 0 means the iteration converges. |
+| `adapter_state_ratio_iter{k}` | `‖W_s s_k‖ / ‖W_e e‖`: the state's share of the adapter input it feeds next | Falling toward 0 means the model is learning to ignore its state. |
+
+`s_convergence_at_r` and `s_norm_final` repeat the last iteration's `s_delta_rel` and `s_rms`. Padding tokens are excluded. Training steps compute none of this.
 
 ## Check compatibility before you run
 

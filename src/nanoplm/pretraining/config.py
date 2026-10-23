@@ -296,6 +296,10 @@ class PretrainingConfig:
     recycling_loop_count_curriculum_steps: int = -1           # -1 = auto (25% of total training steps)
     recycling_loop_count_max: Optional[int] = None            # clamp on sampled r (None = no cap); >= target
     recycling_pretraining_eval_loop_counts: Optional[list[int]] = None  # None = single r at target mean
+    # Log per-iteration recurrent-state stats (RMS of s_k, ||s_k - s_{k-1}|| / ||s_k||,
+    # ||W_s s_k|| / ||W_e e||) under recycling/diagnostics/, from one in-loop
+    # eval pass per eval_steps. Eval-only: training steps pay nothing.
+    recycling_eval_state_diagnostics: bool = False
 
     # Uniform loop-count jitter, read by both looping mechanisms. For Loopie
     # (model.use_loopie) 0 = fixed depth and j >= 1 draws R uniformly from

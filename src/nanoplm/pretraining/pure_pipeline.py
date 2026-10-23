@@ -4,6 +4,7 @@ Same outer behavior as the HF Trainer pipeline (datasets, run naming,
 checkpoint layout, resume mechanics), but the training loop is plain torch.
 """
 
+import functools
 import gc
 import json
 import math
@@ -1928,6 +1929,30 @@ def _evaluate(
     return total_loss / max(1, total_samples)
 
 
+def _evaluate_with_state_stats(encoder, n_iters: int, run_eval, *, device, distributed):
+    """Run one eval pass with ``encoder.state_stats`` installed.
+
+    Returns ``(eval_loss, stats)``: the per-iteration sums of
+    ``ModernBertModel._accum_state_stats``, all-reduced over ranks. Every rank
+    runs the eval pass, so every rank joins the reduction. The accumulator is
+    removed even if the pass raises, so training never sees it.
+    """
+    from nanoplm.pretraining.models.modern_bert.modeling import STATE_STATS_ROWS
+
+    encoder.state_stats = torch.zeros(
+        len(STATE_STATS_ROWS), n_iters, device=device, dtype=torch.float32
+    )
+    try:
+        eval_loss = run_eval()
+        stats = encoder.state_stats
+    finally:
+        encoder.state_stats = None
+        encoder._state_prenorm = None
+    if distributed and dist.is_initialized():
+        dist.all_reduce(stats, op=dist.ReduceOp.SUM)
+    return eval_loss, stats
+
+
 # ---------------------------------------------------------------------------
 # Checkpointing
 # ---------------------------------------------------------------------------
@@ -2977,7 +3002,9 @@ def run_pure_pretraining(
         per_step_payload,
         logging_steps_payload,
         inloop_eval_payload,
+        state_diagnostics_payload,
     )
+    from nanoplm.pretraining.models.modern_bert.modeling import STATE_STATS_ROWS
     recycling_scheduler = None
     recycling_rng = None
     recycling_metrics_buffer = None
@@ -3027,6 +3054,13 @@ def run_pure_pretraining(
         # used elsewhere (model init, data shuffling, dropout).
         recycling_rng = torch.Generator(device=device).manual_seed(int(pretrain_config.seed) + 999)
         recycling_metrics_buffer = RecyclingMetricsBuffer(window=100)
+    # Per-iteration recurrent-state stats, collected in one in-loop eval pass.
+    _state_diag_encoder = (
+        orig_model.model
+        if _model_cfg.use_huginn_looping
+        and bool(getattr(pretrain_config, "recycling_eval_state_diagnostics", False))
+        else None
+    )
     _is_wsd = pretrain_config.lr_schedule.lower() == "wsd"
     scheduler = _create_scheduler(
         optimizer, warmup_steps, total_steps,
@@ -4217,12 +4251,34 @@ def run_pure_pretraining(
 
                         losses_by_r: dict[int, float] = {}
                         eval_loss = None
+                        # State stats come from the pass at the trained r, or
+                        # at the largest swept r when the sweep skips it.
+                        _diag_r = None
+                        _diag_payload: dict = {}
+                        if _state_diag_encoder is not None:
+                            _diag_r = (
+                                _static_loop_count
+                                if _static_loop_count in eval_loop_counts
+                                else max(eval_loop_counts)
+                            )
                         for r_value in eval_loop_counts:
-                            eval_loss = _evaluate(
+                            _run_eval = functools.partial(
+                                _evaluate,
                                 orig_model, eval_loader, device, distributed, amp_dtype,
                                 loop_count=r_value,
                                 recycling_bptt=pretrain_config.recycling_bptt if r_value is not None else None,
                             )
+                            if _diag_r is not None and r_value == _diag_r and not _diag_payload:
+                                eval_loss, _stats = _evaluate_with_state_stats(
+                                    _state_diag_encoder, r_value, _run_eval,
+                                    device=device, distributed=distributed,
+                                )
+                                _diag_payload = state_diagnostics_payload(
+                                    _stats, STATE_STATS_ROWS,
+                                    with_prenorm=_state_diag_encoder.recycle_state_norm is not None,
+                                )
+                            else:
+                                eval_loss = _run_eval()
                             if r_value is not None:
                                 losses_by_r[r_value] = eval_loss
 
@@ -4230,10 +4286,23 @@ def run_pure_pretraining(
                             if losses_by_r:
                                 losses_str = ", ".join(f"r={r}: {l:.4f}" for r, l in sorted(losses_by_r.items()))
                                 logger.info(f"[step {global_step}] in-loop eval {losses_str}")
+                                if _diag_payload:
+                                    _d = "recycling/diagnostics/"
+                                    logger.info(
+                                        f"[step {global_step}] recycling state at r={_diag_r}: "
+                                        + ", ".join(
+                                            f"k={k} rms={_diag_payload[f'{_d}s_rms_iter{k}']:.3f} "
+                                            f"delta_rel={_diag_payload[f'{_d}s_delta_rel_iter{k}']:.3f} "
+                                            f"state_ratio={_diag_payload[f'{_d}adapter_state_ratio_iter{k}']:.3f}"
+                                            for k in range(1, _diag_r + 1)
+                                            if f"{_d}s_rms_iter{k}" in _diag_payload
+                                        )
+                                    )
                                 if wandb_enabled and wandb.run is not None:
                                     try:
                                         p = {"train/global_step": global_step}
                                         p.update(inloop_eval_payload(losses_by_r))
+                                        p.update(_diag_payload)
                                         target = _static_loop_count
                                         if target in losses_by_r:
                                             p["eval/loss"] = losses_by_r[target]

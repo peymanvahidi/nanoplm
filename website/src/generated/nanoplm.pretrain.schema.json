@@ -1140,6 +1140,21 @@
           ],
           "x-nanoplm-advanced": true
         },
+        "recycling_eval_state_diagnostics": {
+          "type": "boolean",
+          "default": false,
+          "x-nanoplm-group": "Recycling training (only when model.recycling_loop_count > 1)",
+          "description": "log per-iteration state stats from the in-loop eval pass",
+          "x-nanoplm-backend": [
+            "pure_torch"
+          ],
+          "x-nanoplm-advanced": true,
+          "x-nanoplm-visible-when": {
+            "field": "recycling_loop_count",
+            "op": ">",
+            "value": 1
+          }
+        },
         "loopie_loop_count_jitter": {
           "type": "integer",
           "default": 0,

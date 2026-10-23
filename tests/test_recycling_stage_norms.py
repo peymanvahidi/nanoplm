@@ -191,3 +191,51 @@ def test_adamw_side_puts_stage_norms_in_the_no_decay_group():
     enc = model.model
     for p in (enc.recycle_e_norm.weight, enc.recycle_state_norm.weight, enc.final_norm.weight):
         assert id(p) in no_decay and id(p) not in decay
+
+
+def _compiled_training_graphs(make_counting_backend, model, rs=(2, 3, 4)):
+    import torch._dynamo
+
+    backend, n = make_counting_backend()
+    torch._dynamo.reset()
+    compiled = torch.compile(model, backend=backend, dynamic=False)
+    ids = torch.randint(4, V, (2, 8), generator=torch.Generator().manual_seed(1))
+    mask = torch.ones_like(ids)
+
+    def step(r):
+        out = compiled(input_ids=ids, attention_mask=mask, labels=ids.clone(),
+                       loop_count=torch.tensor(r), recycling_bptt=torch.tensor(2))
+        out.loss.backward()
+
+    for r in rs:
+        step(r)
+    return n, step
+
+
+def test_stage_norms_compile_into_as_many_graphs_as_without(make_counting_backend):
+    counts = {}
+    for on in (False, True):
+        model = _model(recycling_norm_e=on, recycling_norm_state=on,
+                       recycling_s0_noise_sigma=0.63).train()
+        n, _ = _compiled_training_graphs(make_counting_backend, model)
+        counts[on] = n[0]
+    assert counts[True] == counts[False], counts
+
+
+def test_an_eval_pass_with_state_stats_leaves_the_training_graphs_valid(make_counting_backend):
+    from nanoplm.pretraining.models.modern_bert.modeling import STATE_STATS_ROWS
+
+    model = _model(recycling_norm_e=True, recycling_norm_state=True,
+                   recycling_s0_noise_sigma=0.63).train()
+    n, step = _compiled_training_graphs(make_counting_backend, model)
+    before = n[0]
+    # The pipeline's eval: eager model, accumulator installed, then removed.
+    model.eval()
+    model.model.state_stats = torch.zeros(len(STATE_STATS_ROWS), 3)
+    ids = torch.randint(4, V, (2, 8))
+    with torch.no_grad():
+        model(input_ids=ids, attention_mask=torch.ones_like(ids), loop_count=3)
+    model.model.state_stats = None
+    model.train()
+    step(3)
+    assert n[0] == before, f"{n[0] - before} recompiles after the eval pass"
