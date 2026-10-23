@@ -259,7 +259,7 @@ pretraining:
   recycling_loop_count_sampling: "lognormal_poisson"  # fixed | lognormal_poisson | uniform
   recycling_loop_count_sigma: 0.5       # log-normal std (Huginn value)
   recycling_loop_count_curriculum: "1_sqrt"           # none | linear | 1_sqrt
-  recycling_loop_count_curriculum_steps: -1           # -1 = auto (25% of total steps)
+  recycling_loop_count_curriculum_steps: -1           # -1 = auto (25% of total steps); set a count with max_wallclock_hours
   recycling_loop_count_max: null        # clamp on sampled r; null = no cap; must be >= recycling_loop_count
   recycling_pretraining_eval_loop_counts: null        # null = single r at target mean; e.g. [1, 4] for eval sweep
   recycling_eval_state_diagnostics: false             # log per-iteration state stats from the in-loop eval pass

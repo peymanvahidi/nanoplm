@@ -235,3 +235,52 @@ def test_jitter_is_rejected_outside_uniform_sampling(sampling):
             _MockPretrainCfg(recycling_loop_count_sampling=sampling),
             target_loop_count=3, total_training_steps=1000, jitter=1,
         )
+
+
+# A wall-clock-limited run sets train_tokens: 300e9 (~293k steps here), so a -1
+# ramp would end long after max_wallclock_hours stops the run.
+_WALLCLOCK_HORIZON = 293_000
+
+
+def _wallclock_cfg(**kw):
+    from nanoplm.pretraining.config import PretrainingConfig
+    return PretrainingConfig(**{"dataset_dir": "unused", "max_wallclock_hours": 5.5, **kw})
+
+
+@pytest.mark.parametrize("curriculum", ["linear", "1_sqrt"])
+@pytest.mark.parametrize("sampling", ["fixed", "lognormal_poisson"])
+def test_auto_curriculum_steps_under_a_wallclock_stop_is_rejected(curriculum, sampling):
+    cfg = _wallclock_cfg(recycling_loop_count_curriculum=curriculum,
+                         recycling_loop_count_sampling=sampling)
+    with pytest.raises(ValueError, match="recycling_loop_count_curriculum_steps.*max_wallclock_hours"):
+        RecyclingScheduler(cfg, target_loop_count=4, total_training_steps=_WALLCLOCK_HORIZON)
+
+
+@pytest.mark.parametrize("kw", [
+    dict(recycling_loop_count_curriculum_steps=2000),
+    dict(recycling_loop_count_curriculum="none"),
+    dict(max_wallclock_hours=None),
+    dict(max_wallclock_hours=0),  # 0 disables the stop, as in _resolve_stop_policy
+])
+def test_wallclock_check_allows_explicit_steps_no_curriculum_or_no_stop(kw):
+    sched = RecyclingScheduler(_wallclock_cfg(**kw), target_loop_count=4,
+                               total_training_steps=_WALLCLOCK_HORIZON)
+    if kw.get("recycling_loop_count_curriculum_steps") == 2000:
+        assert sched.current_mean(2000) == 4
+
+
+def test_wallclock_check_skips_a_finished_curriculum():
+    # A decay resume pins the mean at the target, so there is no ramp to miss.
+    sched = RecyclingScheduler(_wallclock_cfg(), target_loop_count=4,
+                               total_training_steps=_WALLCLOCK_HORIZON, curriculum_complete=True)
+    assert sched.current_mean(0) == 4
+
+
+def test_wallclock_check_skips_loopie_stochastic_depth():
+    # The pipeline builds Loopie's scheduler with curriculum_complete=True under the
+    # default 1_sqrt curriculum, so a wall-clock Loopie run must still start.
+    sched = RecyclingScheduler(_wallclock_cfg(), target_loop_count=2,
+                               total_training_steps=_WALLCLOCK_HORIZON,
+                               curriculum_complete=True, sampling="uniform", jitter=1)
+    g = torch.Generator().manual_seed(0)
+    assert {sched.sample(0, torch.device("cpu"), g) for _ in range(200)} == {1, 2, 3}

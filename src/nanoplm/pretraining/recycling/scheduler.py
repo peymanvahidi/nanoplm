@@ -87,6 +87,21 @@ class RecyclingScheduler:
                 f"uniform loop count sampling needs recycling_loop_count_curriculum: none "
                 f"(the default is '1_sqrt'), got {self.curriculum!r}"
             )
+        # -1 resolves against the token-budget horizon, which a wall-clock stop can
+        # cut short (train_tokens: 300e9 is ~293k steps), so the ramp never ends and,
+        # while its mean is 1, every step is a single pass.
+        hours = getattr(pretraining_config, "max_wallclock_hours", None)
+        if (cs == -1 and self.curriculum != "none" and not self.curriculum_complete
+                and hours is not None and float(hours) > 0):
+            raise ValueError(
+                f"recycling_loop_count_curriculum_steps: -1 puts the end of the "
+                f"{self.curriculum!r} loop-count ramp at 25% of the token budget "
+                f"(step {self.curriculum_steps} of {total_training_steps}), but "
+                f"max_wallclock_hours: {hours} can stop the run before then, leaving it "
+                f"below the target loop count {self.target}. Set "
+                f"recycling_loop_count_curriculum_steps to a step count, or use "
+                f"recycling_loop_count_curriculum: none."
+            )
         if loop_count_max is not None and (
             isinstance(loop_count_max, bool)
             or not isinstance(loop_count_max, int)

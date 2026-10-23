@@ -1133,7 +1133,7 @@
           "type": "integer",
           "default": -1,
           "x-nanoplm-group": "Recycling training (only when model.recycling_loop_count > 1)",
-          "description": "-1 = auto (25% of total steps)",
+          "description": "-1 = auto (25% of total steps); set a count with max_wallclock_hours",
           "x-nanoplm-backend": [
             "pure_torch"
           ],
