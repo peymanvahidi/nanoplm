@@ -980,6 +980,26 @@ class ModernBertEncoderLayer(nn.Module):
             self.mlp_norm = nn.Identity()
             self.canon_c = None
             self.mlp = None
+        # Huginn sandwich (recycling_sandwich_norm): post-residual norms n2 and
+        # n4, applied to the residual sum after each branch in every
+        # `_forward_once` path, AC and fused-Canon branches included (those
+        # fuse only the pre-norm into the branch input). A layer without an
+        # MLP gets n2 only. None otherwise, so the default layer is unchanged.
+        L = config.num_hidden_layers
+        P, C = config.recycling_num_prelude_layers, config.recycling_num_coda_layers
+        sandwich = config.recycling_sandwich_norm == "all" or (
+            config.recycling_sandwich_norm == "recurrent" and P <= layer_idx < L - C
+        )
+        self.attn_post_norm = (
+            _create_norm(config.hidden_size, config.norm_eps, config.norm_bias, config.norm_type)
+            if sandwich
+            else None
+        )
+        self.mlp_post_norm = (
+            _create_norm(config.hidden_size, config.norm_eps, config.norm_bias, config.norm_type)
+            if sandwich and self.has_mlp
+            else None
+        )
 
     def _use_internal_layer_ac(self) -> bool:
         """Whether ``forward`` checkpoints its own unrolled loop.
@@ -1228,6 +1248,8 @@ class ModernBertEncoderLayer(nn.Module):
                 repo_active=repo_active,
             )
             x = _residual_add(x, attn_out, prores_alpha)
+        if self.attn_post_norm is not None:
+            x = self.attn_post_norm(x)
         if self.mlp is not None:
             do_ckpt_mlp = (
                 self.activation_checkpointing
@@ -1310,6 +1332,8 @@ class ModernBertEncoderLayer(nn.Module):
                     attention_mask=token_mask,
                 )
                 x = _residual_add(x, mlp_out, prores_alpha)
+            if self.mlp_post_norm is not None:
+                x = self.mlp_post_norm(x)
         return x
 
 

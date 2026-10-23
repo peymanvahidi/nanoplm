@@ -189,6 +189,11 @@ class ModernBertConfig:
     # coda's input (Huginn's n_c). Off = the raw residual stream, as before.
     recycling_norm_e: bool = False
     recycling_norm_state: bool = False
+    # Huginn sandwich block (arm A4): post-residual norms n2/n4 on top of the
+    # pre-norms n1/n3, x = n2(x + attn(n1(x))) then x = n4(x + mlp(n3(x))).
+    # "recurrent" gives them to the recurrent block's layers only, "all" to
+    # prelude, recurrent and coda layers. "none" = plain pre-norm, as before.
+    recycling_sandwich_norm: Literal["none", "recurrent", "all"] = "none"
 
     # Loopie layer-loop (arXiv 2607.16051): every stored layer is applied
     # loopie_loop_count times consecutively (L1,L1,L2,L2,...), weight-tied, with
@@ -245,7 +250,19 @@ class ModernBertConfig:
                 f"recycling_loop_count={self.recycling_loop_count} enables Huginn-style "
                 "recycling, which now requires an explicit use_huginn_looping: true."
             )
+        self.recycling_sandwich_norm = str(self.recycling_sandwich_norm).strip().lower()  # type: ignore[assignment]
+        if self.recycling_sandwich_norm not in {"none", "recurrent", "all"}:
+            raise ValueError(
+                "recycling_sandwich_norm must be 'none', 'recurrent' or 'all', "
+                f"got {self.recycling_sandwich_norm!r}"
+            )
         if self.recycling_loop_count == 1:
+            if self.recycling_sandwich_norm != "none":
+                raise ValueError(
+                    f"recycling_sandwich_norm={self.recycling_sandwich_norm!r} has no effect "
+                    "when recycling is off; set use_huginn_looping: true with "
+                    "recycling_loop_count >= 2, or leave it at 'none'."
+                )
             for _flag in ("recycling_norm_e", "recycling_norm_state"):
                 if getattr(self, _flag):
                     raise ValueError(

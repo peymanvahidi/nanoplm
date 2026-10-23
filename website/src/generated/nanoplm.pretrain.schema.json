@@ -641,6 +641,26 @@
             "value": 1
           }
         },
+        "recycling_sandwich_norm": {
+          "type": "string",
+          "default": "none",
+          "x-nanoplm-group": "Recycling / Huginn looping (pure_torch only)",
+          "enum": [
+            "none",
+            "recurrent",
+            "all"
+          ],
+          "description": "none | recurrent | all \u2014 Huginn post-residual norms n2/n4 per layer",
+          "x-nanoplm-backend": [
+            "pure_torch"
+          ],
+          "x-nanoplm-advanced": true,
+          "x-nanoplm-visible-when": {
+            "field": "recycling_loop_count",
+            "op": ">",
+            "value": 1
+          }
+        },
         "use_loopie": {
           "type": "boolean",
           "default": false,

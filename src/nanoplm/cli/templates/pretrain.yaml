@@ -145,6 +145,7 @@ model:
   recycling_use_takase_init: true       # Takase spike init on recurrent block + adapter
   recycling_norm_e: false               # norm the prelude output e once, before injection
   recycling_norm_state: false           # norm the state after every iteration (last one = coda input)
+  recycling_sandwich_norm: "none"       # none | recurrent | all — Huginn post-residual norms n2/n4 per layer
 
   # ── Loopie layer looping (pure_torch only) ────────────────────────────────
 

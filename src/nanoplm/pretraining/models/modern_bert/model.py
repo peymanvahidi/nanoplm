@@ -116,6 +116,7 @@ class ProtModernBertMLMConfig:
     recycling_use_takase_init: bool = True
     recycling_norm_e: bool = False
     recycling_norm_state: bool = False
+    recycling_sandwich_norm: str = "none"  # none | recurrent | all
     # Loopie layer-loop (pure-torch path only). See ModernBertConfig.
     use_loopie: bool = False
     loopie_loop_count: int = 2

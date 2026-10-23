@@ -60,6 +60,8 @@ Two off-by-default flags add Huginn's stage-level norms, using the model's `norm
 
 Without them, the adapter concatenates the raw prelude residual and the raw recurrent residual, which need not share a scale with each other or with `s_0`.
 
+[`recycling_sandwich_norm`](/nanoplm/reference/pretrain/#pretrain-model-recycling_sandwich_norm) (default `none`) turns layers into Huginn's sandwich block. Each one keeps its pre-norms and adds a norm on each residual sum: `x = n2(x + attn(n1(x)))`, then `x = n4(x + mlp(n3(x)))`. `recurrent` does this for the recurrent block's layers only, and `all` for every layer. It adds two norms per layer application, so it costs step time.
+
 ## Tune the training side
 
 These live under `pretraining:` and do nothing unless `recycling_loop_count > 1`.

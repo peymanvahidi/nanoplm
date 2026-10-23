@@ -156,6 +156,11 @@ model.noble_targets:
   advanced: true
 model.use_moe: { backend: [pure_torch], advanced: true }
 model.recycling_loop_count: { backend: [pure_torch], advanced: true }
+# ModernBertConfig.__post_init__ validates these values.
+model.recycling_sandwich_norm:
+  enum: ["none", recurrent, all]
+  backend: [pure_torch]
+  advanced: true
 model.use_huginn_looping: { backend: [pure_torch], advanced: true }
 model.use_loopie: { backend: [pure_torch], advanced: true }
 model.loopie_loop_count: { backend: [pure_torch], advanced: true }
