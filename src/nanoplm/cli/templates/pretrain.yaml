@@ -141,6 +141,7 @@ model:
   recycling_loop_count: 1               # target mean loop count (1 = off)
   recycling_adapter_bias: false         # bias on 2h→h adapter (Huginn: no bias)
   recycling_s0_noise_sigma: 0.6324555320336759  # sqrt(2/5) — Huginn s₀ noise scale
+  recycling_eval_s0_seed: 0             # eval s₀: one seeded noise table by position (same s₀ every eval forward)
   recycling_use_takase_init: true       # Takase spike init on recurrent block + adapter
 
   # ── Loopie layer looping (pure_torch only) ────────────────────────────────

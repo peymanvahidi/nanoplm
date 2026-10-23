@@ -49,6 +49,8 @@ The recurrent block is whatever is left: `num_hidden_layers - P - C` layers, wei
 
 Two more knobs follow the Huginn paper and are fine at their defaults: `recycling_adapter_bias` (`false`), `recycling_s0_noise_sigma`, and `recycling_use_takase_init` (`true`).
 
+The initial state `s_0` is noise of scale `recycling_s0_noise_sigma`, drawn fresh on every training step. Outside training (eval, zero-shot scoring) it is not redrawn: it comes from one noise table seeded by [`recycling_eval_s0_seed`](/nanoplm/reference/pretrain/#pretrain-model-recycling_eval_s0_seed) (default `0`) and indexed by token position. Repeated eval passes therefore agree, and a sequence gets the same `s_0` whatever batch it lands in. `recycling_s0_noise_sigma: 0` starts from `s_0 = 0` instead.
+
 ## Tune the training side
 
 These live under `pretraining:` and do nothing unless `recycling_loop_count > 1`.

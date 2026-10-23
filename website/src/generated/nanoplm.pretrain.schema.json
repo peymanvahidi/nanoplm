@@ -597,6 +597,17 @@
             "value": 1
           }
         },
+        "recycling_eval_s0_seed": {
+          "type": "integer",
+          "default": 0,
+          "x-nanoplm-group": "Recycling / Huginn looping (pure_torch only)",
+          "description": "eval s\u2080: one seeded noise table by position (same s\u2080 every eval forward)",
+          "x-nanoplm-visible-when": {
+            "field": "recycling_loop_count",
+            "op": ">",
+            "value": 1
+          }
+        },
         "recycling_use_takase_init": {
           "type": "boolean",
           "default": true,

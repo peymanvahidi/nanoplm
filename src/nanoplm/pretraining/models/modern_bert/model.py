@@ -112,6 +112,7 @@ class ProtModernBertMLMConfig:
     recycling_loop_count: int = 1
     recycling_adapter_bias: bool = False
     recycling_s0_noise_sigma: float = 0.6324555320336759
+    recycling_eval_s0_seed: int = 0
     recycling_use_takase_init: bool = True
     # Loopie layer-loop (pure-torch path only). See ModernBertConfig.
     use_loopie: bool = False

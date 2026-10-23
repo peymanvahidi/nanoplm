@@ -172,6 +172,15 @@ class ModernBertConfig:
     recycling_loop_count: int = 1             # inference loop count; target mean at training. 1 = recycling off
     recycling_adapter_bias: bool = False      # Linear(2h, h) adapter bias (Huginn: no bias)
     recycling_s0_noise_sigma: float = 0.6324555320336759  # sqrt(2/5), Huginn σ²_s = 2/5
+    # Seed of the fixed s0 noise used when not training (eval, zero-shot
+    # scoring). Training keeps a fresh global-RNG draw per forward. In eval the
+    # noise is one seeded (max_position_embeddings, h) table indexed by token
+    # position, so every forward, and every sequence in a batch, sees the same
+    # s0 at the same position: repeated evals agree, and the categorical
+    # Jacobian's WT and mutant forwards share s0. This changes eval numbers of
+    # noise-s0 models against the old unseeded per-forward draw, on purpose.
+    # Unused when recycling_s0_noise_sigma is 0.
+    recycling_eval_s0_seed: int = 0
     recycling_use_takase_init: bool = True    # Overrides wo_init for recurrent block; rescales Wo by sqrt(1/(5·h·l))
 
     # Loopie layer-loop (arXiv 2607.16051): every stored layer is applied
@@ -206,6 +215,10 @@ class ModernBertConfig:
         if not isinstance(self.recycling_num_prelude_layers, int) or self.recycling_num_prelude_layers < 0:
             raise ValueError(
                 f"recycling_num_prelude_layers must be int >= 0, got {self.recycling_num_prelude_layers!r}"
+            )
+        if isinstance(self.recycling_eval_s0_seed, bool) or not isinstance(self.recycling_eval_s0_seed, int):
+            raise ValueError(
+                f"recycling_eval_s0_seed must be an int, got {self.recycling_eval_s0_seed!r}"
             )
         if not isinstance(self.recycling_num_coda_layers, int) or self.recycling_num_coda_layers < 0:
             raise ValueError(

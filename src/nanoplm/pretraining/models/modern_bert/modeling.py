@@ -1922,6 +1922,49 @@ class ModernBertModel(nn.Module):
             )
         return u
 
+    def _initial_state(
+        self, e: torch.Tensor, position_ids: Optional[torch.Tensor]
+    ) -> torch.Tensor:
+        """s0 = sigma * noise, shaped like ``e``.
+
+        Training draws fresh noise from the global RNG on every forward
+        (Huginn §4.1). Otherwise the noise comes from a fixed table seeded by
+        ``recycling_eval_s0_seed`` and indexed by token position: rows
+        ``position_ids`` on the varlen path (``e`` is (T, h)), rows ``0..S-1``
+        broadcast over the batch on the SDPA path (``e`` is (B, S, h)). The
+        draw does not touch the global RNG, so an eval pass no longer shifts
+        the training stream that follows it.
+        """
+        sigma = self.config.recycling_s0_noise_sigma
+        if self.training:
+            return torch.randn_like(e) * sigma
+        if sigma == 0:
+            return torch.zeros_like(e)
+        table = self._eval_s0_table(e.device, e.dtype)
+        if position_ids is not None:
+            noise = table[position_ids]
+        else:
+            noise = table[: e.shape[-2]].expand_as(e)
+        return noise * sigma
+
+    def _eval_s0_table(self, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+        """The (max_position_embeddings, h) N(0, 1) table behind eval s0.
+
+        Drawn once on the CPU from its own generator, so the values do not
+        depend on the device or on the batch, then cached per (device, dtype)
+        in a plain attribute: no state_dict key and nothing for FSDP2 to shard.
+        """
+        cache = self.__dict__.setdefault("_eval_s0_tables", {})
+        key = (device, dtype)
+        if key not in cache:
+            gen = torch.Generator().manual_seed(int(self.config.recycling_eval_s0_seed))
+            table = torch.randn(
+                self.config.max_position_embeddings, self.config.hidden_size,
+                generator=gen, dtype=torch.float32,
+            )
+            cache[key] = table.to(device=device, dtype=dtype)
+        return cache[key]
+
     @torch._dynamo.disable(recursive=False)
     def _drive_recurrence(
         self,
@@ -2191,7 +2234,7 @@ class ModernBertModel(nn.Module):
                     )
                 e = h_pre
 
-                s = torch.randn_like(e) * self.config.recycling_s0_noise_sigma
+                s = self._initial_state(e, _position_ids)
 
                 def _step_varlen(e_in, s_in):
                     return self._recurrent_step_varlen(
@@ -2409,7 +2452,7 @@ class ModernBertModel(nn.Module):
                 )
             e = h_pre
 
-            s = torch.randn_like(e) * self.config.recycling_s0_noise_sigma
+            s = self._initial_state(e, None)
 
             def _step_sdpa(e_in, s_in):
                 return self._recurrent_step_sdpa(
