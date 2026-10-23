@@ -2780,6 +2780,23 @@ class ModernBertForMaskedLM(nn.Module):
         """
         return self.logit_tap(self.decoder(self.head(x)))
 
+    def _moe_aux_loss(self) -> Optional[torch.Tensor]:
+        """MoE aux loss of the last forward: the mean over MoE layers of each
+        layer's per-execution mean (``MoELayer.aux_loss_terms``).
+
+        Per-execution, so a layer that ran r times (recycling, Loopie) keeps
+        the scale of a single-execution run. None when no MoE layer ran.
+        """
+        from .moe import MoELayer as _MoELayer
+        aux_losses = [
+            module.aux_loss_terms()[0]
+            for module in self.modules()
+            if isinstance(module, _MoELayer) and module.last_aux_loss is not None
+        ]
+        if not aux_losses:
+            return None
+        return sum(aux_losses) / len(aux_losses)
+
     def forward(
         self,
         input_ids: torch.LongTensor,
@@ -2805,6 +2822,9 @@ class ModernBertForMaskedLM(nn.Module):
                     _module.last_aux_loss = None
                     _module.last_z_loss = None
                     _module.last_aux_count = None
+                    _module.last_aux_loss_graded = None
+                    _module.last_z_loss_graded = None
+                    _module.last_aux_count_graded = None
                     _module.valid_token_count = num_valid_tokens
 
         # ---- static packed path (pre-flattened by collator) ---------------
@@ -2836,18 +2856,9 @@ class ModernBertForMaskedLM(nn.Module):
                 )
                 # MoE auxiliary losses (balance + z-loss, coefficients baked in).
                 if self.config.use_moe:
-                    from .moe import MoELayer as _MoELayer
-                    # Per-execution mean: a layer that ran r times contributed
-                    # r aux terms, so divide by its execution count to keep the
-                    # scale identical to a single-execution (non-looped) run.
-                    aux_losses = [
-                        module.last_aux_loss / module.last_aux_count
-                        for module in self.modules()
-                        if isinstance(module, _MoELayer)
-                        and module.last_aux_loss is not None
-                    ]
-                    if aux_losses:
-                        loss = loss + sum(aux_losses) / len(aux_losses)
+                    aux_loss = self._moe_aux_loss()
+                    if aux_loss is not None:
+                        loss = loss + aux_loss
             else:
                 logits = self._lm_logits(x)
                 loss = None

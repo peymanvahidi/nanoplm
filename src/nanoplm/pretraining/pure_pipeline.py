@@ -4053,19 +4053,16 @@ def run_pure_pretraining(
                         moe_str = ""
                         moe_payload: dict = {}
                         if _moe_layers:
-                            # Divide by the execution count so a looped layer
-                            # reports the same per-execution mean that
-                            # modeling.py folds into the loss, not the sum.
-                            _aux_vals = [
-                                l.last_aux_loss / l.last_aux_count
+                            # The per-execution means modeling.py folds into the
+                            # loss (over grad-enabled executions in training),
+                            # not the sums.
+                            _terms = [
+                                l.aux_loss_terms()
                                 for l in _moe_layers
                                 if l.last_aux_loss is not None
                             ]
-                            _z_vals = [
-                                l.last_z_loss / l.last_aux_count
-                                for l in _moe_layers
-                                if l.last_z_loss is not None
-                            ]
+                            _aux_vals = [a for a, _ in _terms]
+                            _z_vals = [z for _, z in _terms]
                             if _aux_vals:
                                 moe_payload["moe/aux_loss"] = float(
                                     torch.stack([a.detach() for a in _aux_vals]).mean()

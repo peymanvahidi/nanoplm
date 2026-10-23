@@ -451,7 +451,7 @@
     "model_warn": [
       {
         "flag": "use_moe",
-        "message": "MoE per-layer state now accumulates across recurrent iterations: aux/z-loss sums and the loss takes the per-execution mean (same scale as an unlooped run), and expert counts sum over iterations (the pipeline's bias update is relative and zero-meaned, so it is invariant to that scale). Aux gradients reach the router gate only through the last recycling_bptt iterations. Cutlass dispatch-workspace reuse is disabled under looping.",
+        "message": "MoE per-layer state now accumulates across recurrent iterations: aux/z-loss sums and the loss takes the per-execution mean (same scale as an unlooped run), and expert counts sum over iterations (the pipeline's bias update is relative and zero-meaned, so it is invariant to that scale). Aux gradients reach the router gate only through the last recycling_bptt iterations, so in training the mean runs over those grad-enabled iterations only (truncation does not shrink the balance gradient); eval averages over every iteration. Cutlass dispatch-workspace reuse is disabled under looping.",
         "condition": "use_moe is True"
       },
       {

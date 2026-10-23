@@ -89,7 +89,7 @@ The error names the flag: `recycling: incompatible model flag 'use_x0_lambdas=Tr
 
 Four are **allowed with a warning**:
 
-- `use_moe`: supported. Each MoE layer's aux loss and expert counts accumulate across the recurrent iterations instead of being overwritten — the loss takes the per-execution mean (so the aux term keeps the same scale as an unlooped run), and the expert-bias correction sees counts summed over iterations, which it is invariant to because its update is relative and zero-meaned. Aux gradients reach the router gate only through the last `recycling_bptt` iterations.
+- `use_moe`: supported. Each MoE layer's aux loss and expert counts accumulate across the recurrent iterations instead of being overwritten — the loss takes the per-execution mean (so the aux term keeps the same scale as an unlooped run), and the expert-bias correction sees counts summed over iterations, which it is invariant to because its update is relative and zero-meaned. Aux gradients reach the router gate only through the last `recycling_bptt` iterations, so in training the mean runs over those iterations only: truncation does not shrink the router's balance gradient. Eval averages over every iteration.
 - `use_repo`: RePO re-predicts head positions on every iteration. Set `repo_after_n_layers` so RePO lands in the coda.
 - `fp8`: FP8 combined with truncated BPTT is not validated for gradient correctness.
 - `use_compile_max_autotune`: compiles the recurrent *step* rather than the unrolled loop, and triggers an extra smoke test at startup.

@@ -548,6 +548,14 @@ class MoELayer(nn.Module):
         self.last_aux_loss: Optional[torch.Tensor] = None
         self.last_z_loss: Optional[torch.Tensor] = None
         self.last_aux_count: Optional[torch.Tensor] = None
+        # The same three sums over grad-enabled executions only. Truncated BPTT
+        # (Huginn `recycling_bptt`, `loopie_bptt`) runs the first executions
+        # under no_grad; see `aux_loss_terms` for why training averages over
+        # these. Set together with the fields above (zeros when the first
+        # execution has no grad), so they add no None check of their own.
+        self.last_aux_loss_graded: Optional[torch.Tensor] = None
+        self.last_z_loss_graded: Optional[torch.Tensor] = None
+        self.last_aux_count_graded: Optional[torch.Tensor] = None
         # Number of real (non-padding) rows in the packed batch, set once per
         # forward by ModernBertForMaskedLM. A 0-d tensor, not an int, so
         # torch.compile does not guard on its value and recompile per batch.
@@ -811,16 +819,58 @@ class MoELayer(nn.Module):
         # every iteration's routing decision train the gate.
         aux = aux.squeeze()
         z_detached = z_loss.detach()
+        # Grad mode is a Dynamo guard, so this is a trace-time constant.
+        graded = torch.is_grad_enabled()
         if self.last_aux_loss is None:
             self.last_aux_loss = aux
             self.last_z_loss = z_detached
             self.last_aux_count = torch.ones((), device=aux.device, dtype=aux.dtype)
+            if graded:
+                self.last_aux_loss_graded = aux
+                self.last_z_loss_graded = z_detached
+                self.last_aux_count_graded = self.last_aux_count
+            else:
+                self.last_aux_loss_graded = torch.zeros_like(aux)
+                self.last_z_loss_graded = torch.zeros_like(z_detached)
+                self.last_aux_count_graded = torch.zeros_like(self.last_aux_count)
         else:
             self.last_aux_loss = self.last_aux_loss + aux
             self.last_z_loss = self.last_z_loss + z_detached
             self.last_aux_count = self.last_aux_count + 1
+            if graded:
+                self.last_aux_loss_graded = self.last_aux_loss_graded + aux
+                self.last_z_loss_graded = self.last_z_loss_graded + z_detached
+                self.last_aux_count_graded = self.last_aux_count_graded + 1
 
         out = expert_out + shared_out
         if len(orig_shape) == 3:
             out = out.view(orig_shape)
         return out
+
+    def aux_loss_terms(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Per-execution means ``(aux, z)`` that the loss and the logs use.
+
+        Call only after a forward (``last_aux_loss`` is not None). ``aux`` has
+        the coefficients applied and stays graph-connected; ``z`` is the
+        detached raw z-loss, for logging.
+
+        In training the mean runs over grad-enabled executions only. Under
+        truncated BPTT with K grad-enabled executions out of r, the no_grad
+        ones add value to the sum but no gradient, so the all-execution mean
+        would scale the router's only balance gradient by K / r. With every
+        execution grad-enabled (K >= r, or no looping) the two sums are built by
+        the same additions and this returns the all-execution mean bit for bit.
+        A training-mode forward with no grad-enabled execution falls back to
+        the all-execution mean; ``torch.where`` makes that choice without a
+        host sync. Eval keeps the all-execution mean.
+        """
+        aux = self.last_aux_loss / self.last_aux_count
+        z = self.last_z_loss / self.last_aux_count
+        if not self.training:
+            return aux, z
+        has_graded = self.last_aux_count_graded > 0
+        n_graded = self.last_aux_count_graded.clamp_min(1)
+        return (
+            torch.where(has_graded, self.last_aux_loss_graded / n_graded, aux),
+            torch.where(has_graded, self.last_z_loss_graded / n_graded, z),
+        )
