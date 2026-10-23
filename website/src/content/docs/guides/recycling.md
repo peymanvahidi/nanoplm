@@ -51,6 +51,15 @@ Two more knobs follow the Huginn paper and are fine at their defaults: `recyclin
 
 The initial state `s_0` is noise of scale `recycling_s0_noise_sigma`, drawn fresh on every training step. Outside training (eval, zero-shot scoring) it is not redrawn: it comes from one noise table seeded by [`recycling_eval_s0_seed`](/nanoplm/reference/pretrain/#pretrain-model-recycling_eval_s0_seed) (default `0`) and indexed by token position. Repeated eval passes therefore agree, and a sequence gets the same `s_0` whatever batch it lands in. `recycling_s0_noise_sigma: 0` starts from `s_0 = 0` instead.
 
+Two off-by-default flags add Huginn's stage-level norms, using the model's `norm_type`, `norm_eps` and `norm_bias`:
+
+| Key | Default | What it norms |
+| --- | --- | --- |
+| [`recycling_norm_e`](/nanoplm/reference/pretrain/#pretrain-model-recycling_norm_e) | `false` | The prelude output `e`, once, before it is injected into every iteration. |
+| [`recycling_norm_state`](/nanoplm/reference/pretrain/#pretrain-model-recycling_norm_state) | `false` | The recurrent block's output after every iteration. The adapter then sees a normed state, and the last one is the coda's input (Huginn's `n_c`). |
+
+Without them, the adapter concatenates the raw prelude residual and the raw recurrent residual, which need not share a scale with each other or with `s_0`.
+
 ## Tune the training side
 
 These live under `pretraining:` and do nothing unless `recycling_loop_count > 1`.

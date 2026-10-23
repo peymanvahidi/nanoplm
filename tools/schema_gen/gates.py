@@ -44,7 +44,7 @@ def visibility_gates() -> dict:
               "recycling_loop_count_max",
               "recycling_num_prelude_layers", "recycling_num_coda_layers",
               "recycling_adapter_bias", "recycling_s0_noise_sigma", "recycling_eval_s0_seed",
-              "recycling_use_takase_init"):
+              "recycling_use_takase_init", "recycling_norm_e", "recycling_norm_state"):
         g[f] = gt1
     g["loopie_loop_count"] = eq_true("use_loopie")
     g["loopie_bptt"] = eq_true("use_loopie")

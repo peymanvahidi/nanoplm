@@ -1774,6 +1774,20 @@ class ModernBertModel(nn.Module):
             )
         else:
             self.adapter = None
+        # Huginn stage norms (H1), each only when recycling and its flag are on,
+        # so the default model has no extra state_dict keys. Building a norm
+        # draws no RNG, so every other parameter inits as it would without.
+        _recycling = config.recycling_loop_count > 1
+        self.recycle_e_norm = (
+            _create_norm(config.hidden_size, config.norm_eps, config.norm_bias, config.norm_type)
+            if _recycling and config.recycling_norm_e
+            else None
+        )
+        self.recycle_state_norm = (
+            _create_norm(config.hidden_size, config.norm_eps, config.norm_bias, config.norm_type)
+            if _recycling and config.recycling_norm_state
+            else None
+        )
 
         if config.use_resid_lambdas:
             self.resid_lambdas = nn.Parameter(torch.ones(config.num_hidden_layers))
@@ -1881,6 +1895,8 @@ class ModernBertModel(nn.Module):
                 repo_active=repo_active,
                 prores_alpha=prores_alphas[P + i],
             )
+        if self.recycle_state_norm is not None:
+            u = self.recycle_state_norm(u)
         return u
 
     def _recurrent_step_sdpa(
@@ -1920,6 +1936,8 @@ class ModernBertModel(nn.Module):
                 repo_active=repo_active,
                 prores_alpha=prores_alphas[P + i],
             )
+        if self.recycle_state_norm is not None:
+            u = self.recycle_state_norm(u)
         return u
 
     def _initial_state(
@@ -2232,7 +2250,7 @@ class ModernBertModel(nn.Module):
                         repo_active=repo_active,
                         prores_alpha=prores_alphas[i],
                     )
-                e = h_pre
+                e = h_pre if self.recycle_e_norm is None else self.recycle_e_norm(h_pre)
 
                 s = self._initial_state(e, _position_ids)
 
@@ -2450,7 +2468,7 @@ class ModernBertModel(nn.Module):
                     repo_active=repo_active,
                     prores_alpha=prores_alphas[i],
                 )
-            e = h_pre
+            e = h_pre if self.recycle_e_norm is None else self.recycle_e_norm(h_pre)
 
             s = self._initial_state(e, None)
 

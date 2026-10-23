@@ -619,6 +619,28 @@
             "value": 1
           }
         },
+        "recycling_norm_e": {
+          "type": "boolean",
+          "default": false,
+          "x-nanoplm-group": "Recycling / Huginn looping (pure_torch only)",
+          "description": "norm the prelude output e once, before injection",
+          "x-nanoplm-visible-when": {
+            "field": "recycling_loop_count",
+            "op": ">",
+            "value": 1
+          }
+        },
+        "recycling_norm_state": {
+          "type": "boolean",
+          "default": false,
+          "x-nanoplm-group": "Recycling / Huginn looping (pure_torch only)",
+          "description": "norm the state after every iteration (last one = coda input)",
+          "x-nanoplm-visible-when": {
+            "field": "recycling_loop_count",
+            "op": ">",
+            "value": 1
+          }
+        },
         "use_loopie": {
           "type": "boolean",
           "default": false,

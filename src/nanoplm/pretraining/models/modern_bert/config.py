@@ -182,6 +182,13 @@ class ModernBertConfig:
     # Unused when recycling_s0_noise_sigma is 0.
     recycling_eval_s0_seed: int = 0
     recycling_use_takase_init: bool = True    # Overrides wo_init for recurrent block; rescales Wo by sqrt(1/(5·h·l))
+    # Huginn stage norms (norm_type/norm_eps/norm_bias). `recycling_norm_e`
+    # norms the prelude output e once, before it is injected every iteration;
+    # `recycling_norm_state` norms the recurrent block's output after every
+    # iteration, so the adapter sees a normed state and the last one is the
+    # coda's input (Huginn's n_c). Off = the raw residual stream, as before.
+    recycling_norm_e: bool = False
+    recycling_norm_state: bool = False
 
     # Loopie layer-loop (arXiv 2607.16051): every stored layer is applied
     # loopie_loop_count times consecutively (L1,L1,L2,L2,...), weight-tied, with
@@ -239,6 +246,13 @@ class ModernBertConfig:
                 "recycling, which now requires an explicit use_huginn_looping: true."
             )
         if self.recycling_loop_count == 1:
+            for _flag in ("recycling_norm_e", "recycling_norm_state"):
+                if getattr(self, _flag):
+                    raise ValueError(
+                        f"{_flag}=true has no effect when recycling is off; set "
+                        "use_huginn_looping: true with recycling_loop_count >= 2, "
+                        f"or leave {_flag} false."
+                    )
             if self.recycling_num_prelude_layers != 0 or self.recycling_num_coda_layers != 0:
                 raise ValueError(
                     "recycling_loop_count=1 disables recycling; "
