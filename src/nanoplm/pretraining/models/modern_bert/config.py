@@ -173,6 +173,12 @@ class ModernBertConfig:
     recycling_adapter_bias: bool = False      # Linear(2h, h) adapter bias (Huginn: no bias)
     recycling_s0_noise_sigma: float = 0.6324555320336759  # sqrt(2/5), Huginn σ²_s = 2/5
     recycling_use_takase_init: bool = True    # Overrides wo_init for recurrent block; rescales Wo by sqrt(1/(5·h·l))
+    # How each iteration consumes the previous state s. 'concat' = Huginn
+    # Linear(2h, h) adapter on [s, e]. 'af2' = AF2/Proteina recycle embedder
+    # u = e + W norm(s): a bias-free norm of norm_type and a bias-free,
+    # zero-init W, so with s_0 = 0 the first iteration (and every iteration at
+    # init) is the plain network. af2 requires recycling_s0_noise_sigma: 0.0.
+    recycling_injection: Literal["concat", "af2"] = "concat"
 
     # Loopie layer-loop (arXiv 2607.16051): every stored layer is applied
     # loopie_loop_count times consecutively (L1,L1,L2,L2,...), weight-tied, with
@@ -242,6 +248,28 @@ class ModernBertConfig:
             # Delegate flag-compat checks to the YAML-driven validator.
             from nanoplm.config.recycling_compatibility import validate_recycling_compatibility
             validate_recycling_compatibility(self)
+        if self.recycling_injection not in ("concat", "af2"):
+            raise ValueError(
+                "recycling_injection must be 'concat' or 'af2', "
+                f"got {self.recycling_injection!r}"
+            )
+        if self.recycling_injection == "af2":
+            if not self.use_huginn_looping:
+                raise ValueError(
+                    "recycling_injection='af2' has no effect when use_huginn_looping=false; "
+                    "enable Huginn recycling or leave recycling_injection at 'concat'."
+                )
+            if self.recycling_adapter_bias:
+                raise ValueError(
+                    "recycling_adapter_bias=true has no effect under recycling_injection='af2': "
+                    "there is no Linear(2h, h) adapter, and W is bias-free. Set it to false."
+                )
+            if self.recycling_s0_noise_sigma != 0.0:
+                raise ValueError(
+                    "recycling_injection='af2' requires recycling_s0_noise_sigma: 0.0 "
+                    f"(got {self.recycling_s0_noise_sigma}). With s_0 = 0, norm(s_0) = 0 and "
+                    "the first iteration is the plain network."
+                )
         # Loopie layer-loop validation. Kept here rather than in the YAML matrix,
         # which is explicitly scoped to Huginn-style recycling. bool is an int
         # subclass, so `true` would otherwise pass as 1.

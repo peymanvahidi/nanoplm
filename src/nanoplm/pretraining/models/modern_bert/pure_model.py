@@ -110,6 +110,7 @@ class PureProtModernBertMLM(ModernBertForMaskedLM):
             recycling_adapter_bias=config.recycling_adapter_bias,
             recycling_s0_noise_sigma=config.recycling_s0_noise_sigma,
             recycling_use_takase_init=config.recycling_use_takase_init,
+            recycling_injection=config.recycling_injection,
             use_loopie=config.use_loopie,
             loopie_loop_count=config.loopie_loop_count,
             loopie_bptt=config.loopie_bptt,

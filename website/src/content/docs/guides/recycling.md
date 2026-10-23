@@ -49,6 +49,27 @@ The recurrent block is whatever is left: `num_hidden_layers - P - C` layers, wei
 
 Two more knobs follow the Huginn paper and are fine at their defaults: `recycling_adapter_bias` (`false`), `recycling_s0_noise_sigma`, and `recycling_use_takase_init` (`true`).
 
+## Choose the recycle injection
+
+[`recycling_injection`](/nanoplm/reference/pretrain/#pretrain-model-recycling_injection) sets how each iteration combines the carried state `s` with the prelude output `e`.
+
+| Value | Input to the recurrent block | Notes |
+| --- | --- | --- |
+| `concat` (default) | `Linear(2h, h)` applied to `[s, e]` | The Huginn adapter. Takase init covers it, and `recycling_adapter_bias` sets its bias. |
+| `af2` | `e + W · norm(s)` | The AlphaFold 2 and RFD4-Proteina recycle embedder. `norm` follows `norm_type` and has no bias. `W` is a bias-free `h × h` linear, initialised to zero. |
+
+With `af2` and `s_0 = 0`, `norm(s_0)` is zero, so the first iteration sees `e` exactly. Because `W` starts at zero, a new model gives the same output at every loop count, the output of the stack run once. `af2` requires `recycling_s0_noise_sigma: 0.0` and rejects `recycling_adapter_bias: true`. `W` trains with the matrix optimizer (Muon, NorMuon or NorDion2), as the adapter does.
+
+```yaml title="pretrain.yaml"
+model:
+  use_huginn_looping: true
+  recycling_loop_count: 2
+  recycling_num_prelude_layers: 4
+  recycling_num_coda_layers: 4
+  recycling_injection: "af2"
+  recycling_s0_noise_sigma: 0.0   # af2 needs s_0 = 0
+```
+
 ## Tune the training side
 
 These live under `pretraining:` and do nothing unless `recycling_loop_count > 1`.

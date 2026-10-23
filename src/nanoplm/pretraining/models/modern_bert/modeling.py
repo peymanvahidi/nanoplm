@@ -1766,7 +1766,7 @@ class ModernBertModel(nn.Module):
         self.coda_layers: list[nn.Module] = list(self.layers[L - C:]) if C > 0 else []
 
         # Adapter only when recycling is active.
-        if config.recycling_loop_count > 1:
+        if config.recycling_loop_count > 1 and config.recycling_injection == "concat":
             self.adapter = nn.Linear(
                 2 * config.hidden_size,
                 config.hidden_size,
@@ -1774,6 +1774,24 @@ class ModernBertModel(nn.Module):
             )
         else:
             self.adapter = None
+        # af2 recycle embedder (see _inject): replaces the adapter.
+        self.recycle_norm = None
+        self.recycle_proj = None
+        if config.recycling_loop_count > 1 and config.recycling_injection == "af2":
+            # Bias-free whatever norm_bias says, so norm(s_0 = 0) = 0.
+            self.recycle_norm = _create_norm(
+                config.hidden_size, config.norm_eps, False, config.norm_type
+            )
+            # skip_init: no kaiming draw, so construction consumes no RNG and
+            # every later init draw matches a recycling-off model with the same
+            # seed. init_weights zeroes the weight.
+            self.recycle_proj = torch.nn.utils.skip_init(
+                nn.Linear,
+                config.hidden_size,
+                config.hidden_size,
+                bias=False,
+                device=torch.get_default_device(),
+            )
 
         if config.use_resid_lambdas:
             self.resid_lambdas = nn.Parameter(torch.ones(config.num_hidden_layers))
@@ -1837,6 +1855,19 @@ class ModernBertModel(nn.Module):
             (step / self._prores_T) / denoms, max=1.0, out=self._prores_alphas
         )
 
+    def _inject(self, e: torch.Tensor, s_prev: torch.Tensor) -> torch.Tensor:
+        """Recurrent-block input for one iteration.
+
+        af2: ``e + W norm(s_prev)``. W is zero-init and norm(0) = 0, so with
+        s_0 = 0 the first iteration sees ``e`` exactly. It still runs on that
+        iteration, so W and the norm stay in the graph at every r, r = 1
+        included (FSDP2's reduce-scatter breaks on a parameter that is used
+        only on some steps). concat: the Huginn adapter on ``[s_prev, e]``.
+        """
+        if self.recycle_proj is not None:
+            return e + self.recycle_proj(self.recycle_norm(s_prev))
+        return self.adapter(torch.cat([s_prev, e], dim=-1))
+
     def _recurrent_step_varlen(
         self,
         e: torch.Tensor,
@@ -1862,7 +1893,7 @@ class ModernBertModel(nn.Module):
         ``torch.compile`` guards stay stable across calls.
         """
         P = self.config.recycling_num_prelude_layers
-        u = self.adapter(torch.cat([s_prev, e], dim=-1))
+        u = self._inject(e, s_prev)
         for i, layer in enumerate(self.recurrent_layers):
             lt = layer.attention_type  # str, constant per layer
             if lt == "full_attention":
@@ -1902,7 +1933,7 @@ class ModernBertModel(nn.Module):
         docstring for rationale.
         """
         P = self.config.recycling_num_prelude_layers
-        u = self.adapter(torch.cat([s_prev, e], dim=-1))
+        u = self._inject(e, s_prev)
         for i, layer in enumerate(self.recurrent_layers):
             lt = layer.attention_type
             if lt == "full_attention":
@@ -2147,7 +2178,7 @@ class ModernBertModel(nn.Module):
                 self.config.recycling_loop_count > 1 or loop_count is not None
             )
             if _recycle:
-                if self.adapter is None:
+                if self.adapter is None and self.recycle_proj is None:
                     raise ValueError(
                         "Recycling forward requested (recycling_loop_count > 1) but the "
                         "adapter is None — the model was constructed with "
@@ -2370,7 +2401,7 @@ class ModernBertModel(nn.Module):
             self.config.recycling_loop_count > 1 or loop_count is not None
         )
         if _recycle:
-            if self.adapter is None:
+            if self.adapter is None and self.recycle_proj is None:
                 raise ValueError(
                     "Recycling forward requested (recycling_loop_count > 1) but the "
                     "adapter is None — the model was constructed with "
@@ -2764,6 +2795,10 @@ class ModernBertForMaskedLM(nn.Module):
         if self.model.x0_lambdas is not None:
             self.model.x0_lambdas.fill_(self.config.x0_lambda_init)
         self.model._apply_takase_init()
+        # af2 recycle embedder: W = 0, so the model at init is the plain network
+        # at every r. Last, after Takase, so the zero init always wins.
+        if self.model.recycle_proj is not None:
+            nn.init.zeros_(self.model.recycle_proj.weight)
 
     def get_input_embeddings(self) -> nn.Embedding:
         return self.model.embeddings.tok_embeddings

@@ -142,6 +142,7 @@ model:
   recycling_adapter_bias: false         # bias on 2h→h adapter (Huginn: no bias)
   recycling_s0_noise_sigma: 0.6324555320336759  # sqrt(2/5) — Huginn s₀ noise scale
   recycling_use_takase_init: true       # Takase spike init on recurrent block + adapter
+  recycling_injection: "concat"         # concat = 2h→h adapter on [s, e]; af2 = e + W·norm(s), W zero-init (needs recycling_s0_noise_sigma: 0.0)
 
   # ── Loopie layer looping (pure_torch only) ────────────────────────────────
 
