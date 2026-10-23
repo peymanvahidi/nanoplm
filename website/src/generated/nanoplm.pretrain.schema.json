@@ -547,7 +547,7 @@
           "type": "integer",
           "default": 0,
           "x-nanoplm-group": "Recycling / Huginn looping (pure_torch only)",
-          "description": "P",
+          "description": "P; 0 puts layer 0 in the loop (needs no_mlp_on_first_layer: false)",
           "x-nanoplm-visible-when": {
             "field": "recycling_loop_count",
             "op": ">",

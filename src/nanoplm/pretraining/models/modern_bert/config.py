@@ -245,6 +245,12 @@ class ModernBertConfig:
                     f"recycling_num_coda_layers ({self.recycling_num_coda_layers}) must be < "
                     f"num_hidden_layers ({self.num_hidden_layers}); got recurrent block size {R}."
                 )
+            if self.recycling_num_prelude_layers == 0 and self.no_mlp_on_first_layer:
+                raise ValueError(
+                    "recycling_num_prelude_layers=0 puts layer 0 inside the recurrent block, "
+                    "where no_mlp_on_first_layer=true would leave every iteration without "
+                    "that layer's MLP. Set no_mlp_on_first_layer: false, or use a prelude."
+                )
             # Delegate flag-compat checks to the YAML-driven validator.
             from nanoplm.config.recycling_compatibility import validate_recycling_compatibility
             validate_recycling_compatibility(self)

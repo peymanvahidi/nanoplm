@@ -935,9 +935,13 @@ class ModernBertEncoderLayer(nn.Module):
         # this layer clears the flag so the two never nest
         # (`MHCLiteBlock.__init__`).
         self._layer_ac_internal: bool = True
+        # Layer 0 reads the normed embedding and skips attn_norm, except when it
+        # opens the Huginn recurrent block (P = 0): then it reads the raw
+        # injection on every iteration.
         self.attn_norm = (
             nn.Identity()
             if layer_idx == 0
+            and not (config.recycling_loop_count > 1 and config.recycling_num_prelude_layers == 0)
             else _create_norm(
                 config.hidden_size, config.norm_eps, config.norm_bias, config.norm_type
             )

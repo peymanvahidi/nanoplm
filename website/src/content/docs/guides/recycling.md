@@ -47,6 +47,8 @@ Three `model:` keys define the shape.
 
 The recurrent block is whatever is left: `num_hidden_layers - P - C` layers, weight-tied and looped. With `P = C = 0` the entire stack becomes the recurrent block.
 
+With `P = 0`, layer 0 opens the recurrent block and reads the injected state on every iteration. It then gets the attention norm that layer 0 otherwise skips, and the config must set `no_mlp_on_first_layer: false`.
+
 Two more knobs follow the Huginn paper and are fine at their defaults: `recycling_adapter_bias` (`false`), `recycling_s0_noise_sigma`, and `recycling_use_takase_init` (`true`).
 
 ## Choose the recycle injection
