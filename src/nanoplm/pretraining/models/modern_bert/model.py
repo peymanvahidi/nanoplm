@@ -117,6 +117,7 @@ class ProtModernBertMLMConfig:
     recycling_norm_e: bool = False
     recycling_norm_state: bool = False
     recycling_sandwich_norm: str = "none"  # none | recurrent | all
+    recycling_injection: str = "concat"  # concat | af2
     # Loopie layer-loop (pure-torch path only). See ModernBertConfig.
     use_loopie: bool = False
     loopie_loop_count: int = 2
@@ -125,7 +126,11 @@ class ProtModernBertMLMConfig:
 
 class ProtModernBertMLM(ModernBertForMaskedLM):
     def __init__(self, config: ProtModernBertMLMConfig):
-        if config.recycling_loop_count != 1 or config.use_huginn_looping:
+        if (
+            config.recycling_loop_count != 1
+            or config.use_huginn_looping
+            or config.recycling_injection != "concat"
+        ):
             raise ValueError(
                 "Huginn-style recycling (recycling_loop_count > 1) is implemented only "
                 "in the pure-torch path. Use --pure-torch with recycling_loop_count>1."

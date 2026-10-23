@@ -162,6 +162,11 @@ model.recycling_sandwich_norm:
   backend: [pure_torch]
   advanced: true
 model.use_huginn_looping: { backend: [pure_torch], advanced: true }
+# ModernBertConfig.__post_init__ -> {concat, af2}
+model.recycling_injection:
+  enum: [concat, af2]
+  backend: [pure_torch]
+  advanced: true
 model.use_loopie: { backend: [pure_torch], advanced: true }
 model.loopie_loop_count: { backend: [pure_torch], advanced: true }
 # ModernBertConfig.__post_init__: None (full BPTT) or int >= 1.

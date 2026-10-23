@@ -136,7 +136,7 @@ model:
   # Runs a block of middle layers in a loop, reusing the same weights.
   # Training knobs: pretraining.recycling_*
   use_huginn_looping: false             # master switch; needs recycling_loop_count >= 2
-  recycling_num_prelude_layers: 0       # P
+  recycling_num_prelude_layers: 0       # P; 0 puts layer 0 in the loop (needs no_mlp_on_first_layer: false)
   recycling_num_coda_layers: 0          # C
   recycling_loop_count: 1               # target mean loop count (1 = off)
   recycling_adapter_bias: false         # bias on 2h→h adapter (Huginn: no bias)
@@ -146,6 +146,7 @@ model:
   recycling_norm_e: false               # norm the prelude output e once, before injection
   recycling_norm_state: false           # norm the state after every iteration (last one = coda input)
   recycling_sandwich_norm: "none"       # none | recurrent | all — Huginn post-residual norms n2/n4 per layer
+  recycling_injection: "concat"         # concat = 2h→h adapter on [s, e]; af2 = e + W·norm(s), W zero-init (needs recycling_s0_noise_sigma: 0.0)
 
   # ── Loopie layer looping (pure_torch only) ────────────────────────────────
 

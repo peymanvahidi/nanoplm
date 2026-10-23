@@ -47,6 +47,8 @@ Three `model:` keys define the shape.
 
 The recurrent block is whatever is left: `num_hidden_layers - P - C` layers, weight-tied and looped. With `P = C = 0` the entire stack becomes the recurrent block.
 
+With `P = 0`, layer 0 opens the recurrent block and reads the injected state on every iteration. It then gets the attention norm that layer 0 otherwise skips, and the config must set `no_mlp_on_first_layer: false`.
+
 Two more knobs follow the Huginn paper and are fine at their defaults: `recycling_adapter_bias` (`false`), `recycling_s0_noise_sigma`, and `recycling_use_takase_init` (`true`).
 
 The initial state `s_0` is noise of scale `recycling_s0_noise_sigma`, drawn fresh on every training step. Outside training (eval, zero-shot scoring) it is not redrawn: it comes from one noise table seeded by [`recycling_eval_s0_seed`](/nanoplm/reference/pretrain/#pretrain-model-recycling_eval_s0_seed) (default `0`) and indexed by token position. Repeated eval passes therefore agree, and a sequence gets the same `s_0` whatever batch it lands in. `recycling_s0_noise_sigma: 0` starts from `s_0 = 0` instead.
@@ -61,6 +63,26 @@ Two off-by-default flags add Huginn's stage-level norms, using the model's `norm
 Without them, the adapter concatenates the raw prelude residual and the raw recurrent residual, which need not share a scale with each other or with `s_0`.
 
 [`recycling_sandwich_norm`](/nanoplm/reference/pretrain/#pretrain-model-recycling_sandwich_norm) (default `none`) turns layers into Huginn's sandwich block. Each one keeps its pre-norms and adds a norm on each residual sum: `x = n2(x + attn(n1(x)))`, then `x = n4(x + mlp(n3(x)))`. `recurrent` does this for the recurrent block's layers only, and `all` for every layer. It adds two norms per layer application, so it costs step time.
+## Choose the recycle injection
+
+[`recycling_injection`](/nanoplm/reference/pretrain/#pretrain-model-recycling_injection) sets how each iteration combines the carried state `s` with the prelude output `e`.
+
+| Value | Input to the recurrent block | Notes |
+| --- | --- | --- |
+| `concat` (default) | `Linear(2h, h)` applied to `[s, e]` | The Huginn adapter. Takase init covers it, and `recycling_adapter_bias` sets its bias. |
+| `af2` | `e + W · norm(s)` | The AlphaFold 2 and RFD4-Proteina recycle embedder. `norm` follows `norm_type` and has no bias. `W` is a bias-free `h × h` linear, initialised to zero. |
+
+With `af2` and `s_0 = 0`, `norm(s_0)` is zero, so the first iteration sees `e` exactly. Because `W` starts at zero, a new model gives the same output at every loop count, the output of the stack run once. `af2` requires `recycling_s0_noise_sigma: 0.0` and rejects `recycling_adapter_bias: true`. `W` trains with the matrix optimizer (Muon, NorMuon or NorDion2), as the adapter does.
+
+```yaml title="pretrain.yaml"
+model:
+  use_huginn_looping: true
+  recycling_loop_count: 2
+  recycling_num_prelude_layers: 4
+  recycling_num_coda_layers: 4
+  recycling_injection: "af2"
+  recycling_s0_noise_sigma: 0.0   # af2 needs s_0 = 0
+```
 
 ## Tune the training side
 

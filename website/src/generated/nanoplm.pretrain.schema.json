@@ -547,7 +547,7 @@
           "type": "integer",
           "default": 0,
           "x-nanoplm-group": "Recycling / Huginn looping (pure_torch only)",
-          "description": "P",
+          "description": "P; 0 puts layer 0 in the loop (needs no_mlp_on_first_layer: false)",
           "x-nanoplm-visible-when": {
             "field": "recycling_loop_count",
             "op": ">",
@@ -651,6 +651,25 @@
             "all"
           ],
           "description": "none | recurrent | all \u2014 Huginn post-residual norms n2/n4 per layer",
+          "x-nanoplm-backend": [
+            "pure_torch"
+          ],
+          "x-nanoplm-advanced": true,
+          "x-nanoplm-visible-when": {
+            "field": "recycling_loop_count",
+            "op": ">",
+            "value": 1
+          }
+        },
+        "recycling_injection": {
+          "type": "string",
+          "default": "concat",
+          "x-nanoplm-group": "Recycling / Huginn looping (pure_torch only)",
+          "enum": [
+            "concat",
+            "af2"
+          ],
+          "description": "concat = 2h\u2192h adapter on [s, e]; af2 = e + W\u00b7norm(s), W zero-init (needs recycling_s0_noise_sigma: 0.0)",
           "x-nanoplm-backend": [
             "pure_torch"
           ],

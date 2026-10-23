@@ -114,6 +114,7 @@ class PureProtModernBertMLM(ModernBertForMaskedLM):
             recycling_norm_e=config.recycling_norm_e,
             recycling_norm_state=config.recycling_norm_state,
             recycling_sandwich_norm=config.recycling_sandwich_norm,
+            recycling_injection=config.recycling_injection,
             use_loopie=config.use_loopie,
             loopie_loop_count=config.loopie_loop_count,
             loopie_bptt=config.loopie_bptt,
