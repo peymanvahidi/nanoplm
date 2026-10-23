@@ -290,16 +290,19 @@ class PretrainingConfig:
     # Huginn-style recycling — see docs/superpowers/specs/2026-05-24-huggin-style-recycling-design.md §2.
     # All inactive when model.recycling_loop_count == 1.
     recycling_bptt: int = 8                                   # truncated BPTT depth K
-    recycling_loop_count_sampling: str = "lognormal_poisson"  # "fixed" | "lognormal_poisson"
+    recycling_loop_count_sampling: str = "lognormal_poisson"  # "fixed" | "lognormal_poisson" | "uniform"
     recycling_loop_count_sigma: float = 0.5                   # log-normal std (Huginn value)
     recycling_loop_count_curriculum: str = "1_sqrt"           # "none" | "linear" | "1_sqrt"
     recycling_loop_count_curriculum_steps: int = -1           # -1 = auto (25% of total training steps)
+    recycling_loop_count_max: Optional[int] = None            # clamp on sampled r (None = no cap); >= target
     recycling_pretraining_eval_loop_counts: Optional[list[int]] = None  # None = single r at target mean
 
-    # Loopie stochastic depth. Inactive when model.use_loopie is false.
-    # 0 = fixed depth; j >= 1 draws R uniformly from
+    # Uniform loop-count jitter, read by both looping mechanisms. For Loopie
+    # (model.use_loopie) 0 = fixed depth and j >= 1 draws R uniformly from
     # {loopie_loop_count - j, ..., loopie_loop_count + j} once per micro-batch,
-    # shared by every stored layer and locked-step across DP ranks.
+    # shared by every stored layer and locked-step across DP ranks. For Huginn
+    # it is the half-width j of recycling_loop_count_sampling: "uniform" around
+    # recycling_loop_count (1 <= j <= target - 1), and must stay 0 otherwise.
     loopie_loop_count_jitter: int = 0
     def __post_init__(self) -> None:
         for name in (

@@ -33,17 +33,24 @@ class RecyclingScheduler:
         passes "uniform"; Huginn callers pass nothing and read the config.
     jitter :
         Half-width of the "uniform" support, {target - jitter, ..., target + jitter}.
+        Must stay 0 for the other sampling modes, which have no use for it.
+    loop_count_max :
+        Upper clamp on every sampled r (None = no cap). The log-normal Poisson
+        tail is long (max 42 in 1M draws at target 4), and one such step costs
+        about 4x a typical one. Must be >= target.
     """
 
     def __init__(self, pretraining_config, target_loop_count: int,
                  total_training_steps: int, *, curriculum_complete: bool = False,
-                 sampling: Optional[str] = None, jitter: int = 0):
+                 sampling: Optional[str] = None, jitter: int = 0,
+                 loop_count_max: Optional[int] = None):
         self.sampling = sampling or pretraining_config.recycling_loop_count_sampling
         self.sigma = pretraining_config.recycling_loop_count_sigma
         self.curriculum = pretraining_config.recycling_loop_count_curriculum
         self.target = max(1, int(target_loop_count))
         self.curriculum_complete = bool(curriculum_complete)
         self.jitter = int(jitter)
+        self.loop_count_max = loop_count_max
 
         cs = pretraining_config.recycling_loop_count_curriculum_steps
         if cs == -1:
@@ -63,10 +70,31 @@ class RecyclingScheduler:
                 f"uniform sampling needs 1 <= jitter <= target - 1 "
                 f"(target={self.target}), got jitter={self.jitter}"
             )
+        if self.sampling != "uniform" and self.jitter != 0:
+            raise ValueError(
+                f"loop count jitter only applies to 'uniform' sampling, got "
+                f"jitter={self.jitter} with sampling={self.sampling!r}"
+            )
         if self.curriculum not in {"none", "linear", "1_sqrt"}:
             raise ValueError(
                 f"recycling_loop_count_curriculum must be 'none', 'linear', or '1_sqrt', "
                 f"got {self.curriculum!r}"
+            )
+        # A live curriculum starts current_mean at 1, where U{k-j..k+j} would draw r <= 0.
+        if (self.sampling == "uniform" and self.curriculum != "none"
+                and not self.curriculum_complete):
+            raise ValueError(
+                f"uniform loop count sampling needs recycling_loop_count_curriculum: none "
+                f"(the default is '1_sqrt'), got {self.curriculum!r}"
+            )
+        if loop_count_max is not None and (
+            isinstance(loop_count_max, bool)
+            or not isinstance(loop_count_max, int)
+            or loop_count_max < self.target
+        ):
+            raise ValueError(
+                f"recycling_loop_count_max must be None or an int >= the target loop "
+                f"count ({self.target}), got {loop_count_max!r}"
             )
 
     def current_mean(self, step: int) -> int:
@@ -83,7 +111,17 @@ class RecyclingScheduler:
         return max(1, int(k))
 
     def sample(self, step: int, device: torch.device, generator: torch.Generator) -> int:
-        """Sample r ~ Poisson(exp(N(log(r_bar) - 0.5 σ², σ))) + 1, or r ~ U{k ± jitter}."""
+        """Sample r ~ Poisson(exp(N(log(r_bar) - 0.5 σ², σ))) + 1, or r ~ U{k ± jitter}.
+
+        The result is clamped to ``loop_count_max`` when one is set.
+        """
+        r = self._sample_uncapped(step, device, generator)
+        if self.loop_count_max is not None:
+            r = min(r, self.loop_count_max)
+        return r
+
+    def _sample_uncapped(self, step: int, device: torch.device,
+                         generator: torch.Generator) -> int:
         k_t = self.current_mean(step)
         if self.sampling == "fixed":
             return k_t
@@ -103,4 +141,10 @@ class RecyclingScheduler:
         r_minus_1 = int(torch.poisson(
             torch.tensor([lam], device=device), generator=generator
         ).item())
+        if k_t == 1:
+            # A curriculum mean of 1 means a single pass. r_bar clamps to 1 here,
+            # so the formula above would give E[r] = 2, the same as k_t = 2. The
+            # draws still run so that every later step sees the same generator
+            # state, and hence the same r, as before this rule existed.
+            return 1
         return r_minus_1 + 1

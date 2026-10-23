@@ -251,15 +251,17 @@ pretraining:
   # ── Recycling training (only when model.recycling_loop_count > 1) ──────────
 
   recycling_bptt: 8                     # truncated BPTT depth K (last K iters get grads)
-  recycling_loop_count_sampling: "lognormal_poisson"  # fixed | lognormal_poisson
+  recycling_loop_count_sampling: "lognormal_poisson"  # fixed | lognormal_poisson | uniform
   recycling_loop_count_sigma: 0.5       # log-normal std (Huginn value)
   recycling_loop_count_curriculum: "1_sqrt"           # none | linear | 1_sqrt
   recycling_loop_count_curriculum_steps: -1           # -1 = auto (25% of total steps)
+  recycling_loop_count_max: null        # clamp on sampled r; null = no cap; must be >= recycling_loop_count
   recycling_pretraining_eval_loop_counts: null        # null = single r at target mean; e.g. [1, 4] for eval sweep
 
-  # ── Loopie stochastic depth (only when model.use_loopie: true) ────────────
+  # ── Uniform loop-count jitter (Loopie, or Huginn uniform sampling) ────────
 
-  # Draws R uniformly from loopie_loop_count ± jitter, fresh per micro-batch.
+  # Loopie: draws R uniformly from loopie_loop_count ± jitter, fresh per micro-batch.
+  # Huginn: the ± half-width for recycling_loop_count_sampling: uniform (needs curriculum: none).
   loopie_loop_count_jitter: 0           # 0 = fixed depth; 1 at count 2 gives R in {1,2,3}
 
   # ── MLM objective ─────────────────────────────────────────────────────────

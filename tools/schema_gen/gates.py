@@ -41,13 +41,15 @@ def visibility_gates() -> dict:
     # one condition, not "either looping mechanism".
     for f in ("recycling_bptt", "recycling_loop_count_sampling", "recycling_loop_count_sigma",
               "recycling_loop_count_curriculum", "recycling_loop_count_curriculum_steps",
+              "recycling_loop_count_max",
               "recycling_num_prelude_layers", "recycling_num_coda_layers",
               "recycling_adapter_bias", "recycling_s0_noise_sigma",
               "recycling_use_takase_init"):
         g[f] = gt1
     g["loopie_loop_count"] = eq_true("use_loopie")
     g["loopie_bptt"] = eq_true("use_loopie")
-    g["loopie_loop_count_jitter"] = eq_true("use_loopie")
+    # loopie_loop_count_jitter is deliberately absent too: it is the uniform
+    # half-width for loopie and for Huginn's "uniform" sampling alike.
     for f in ("canon_layers_mode", "canon_layers_kernel_size"):
         g[f] = eq_true("use_canon_layers")
     for f in ("noble_rank", "noble_alpha", "noble_half_kaiming", "noble_targets",

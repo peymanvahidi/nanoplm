@@ -141,3 +141,97 @@ def test_uniform_sampling_rejects_a_support_that_would_clip_at_one(jitter):
     # is fixed depth, which is the "fixed" mode, not this one.
     with pytest.raises(ValueError, match="jitter"):
         _uniform_sched(target=4, jitter=jitter)
+
+
+def _old_lognormal_draw(sched, step, generator):
+    """The sampler as it was before k_t == 1 meant a single pass."""
+    k_t = sched.current_mean(step)
+    r_bar = max(1, k_t - 1)
+    log_lambda = (
+        torch.randn(1, generator=generator).item() * sched.sigma
+        + math.log(r_bar) - 0.5 * sched.sigma * sched.sigma
+    )
+    return int(torch.poisson(torch.tensor([math.exp(log_lambda)]), generator=generator).item()) + 1
+
+
+@pytest.mark.parametrize("target", [2, 3, 4])
+def test_curriculum_mean_of_one_is_a_single_pass_and_later_draws_are_unchanged(target):
+    # Before the fix, r_bar = max(1, k_t - 1) gave k_t = 1 and k_t = 2 the same
+    # E[r] = 2, so the curriculum did nothing at target 2.
+    sched = RecyclingScheduler(
+        _MockPretrainCfg(recycling_loop_count_curriculum="1_sqrt",
+                         recycling_loop_count_curriculum_steps=60),
+        target_loop_count=target, total_training_steps=1000,
+    )
+    g_new, g_old = torch.Generator().manual_seed(3), torch.Generator().manual_seed(3)
+    seen_k1 = seen_k2 = False
+    for step in range(120):
+        k_t = sched.current_mean(step)
+        new, old = sched.sample(step, torch.device("cpu"), g_new), _old_lognormal_draw(sched, step, g_old)
+        if k_t == 1:
+            seen_k1 = True
+            assert new == 1
+        else:
+            seen_k2 = True
+            assert new == old, f"step {step} (k_t={k_t}): {new} != {old}"
+        # The k_t == 1 branch still consumes the draws, so the streams stay aligned.
+        assert torch.equal(g_new.get_state(), g_old.get_state())
+    assert seen_k1 and seen_k2
+
+
+def test_loop_count_max_clamps_every_sample():
+    cfg = _MockPretrainCfg(recycling_loop_count_curriculum="none")
+    capped = RecyclingScheduler(cfg, target_loop_count=4, total_training_steps=1000,
+                                loop_count_max=5)
+    free = RecyclingScheduler(cfg, target_loop_count=4, total_training_steps=1000)
+    g_c, g_f = torch.Generator().manual_seed(1), torch.Generator().manual_seed(1)
+    capped_s = [capped.sample(0, torch.device("cpu"), g_c) for _ in range(5000)]
+    free_s = [free.sample(0, torch.device("cpu"), g_f) for _ in range(5000)]
+    assert max(free_s) > 5, "the uncapped tail should exceed the cap in 5000 draws"
+    assert capped_s == [min(r, 5) for r in free_s]
+
+
+def test_loop_count_max_none_is_the_uncapped_sampler():
+    cfg = _MockPretrainCfg(recycling_loop_count_curriculum="none")
+    a = RecyclingScheduler(cfg, target_loop_count=4, total_training_steps=1000, loop_count_max=None)
+    b = RecyclingScheduler(cfg, target_loop_count=4, total_training_steps=1000)
+    g_a, g_b = torch.Generator().manual_seed(9), torch.Generator().manual_seed(9)
+    assert ([a.sample(0, torch.device("cpu"), g_a) for _ in range(500)]
+            == [b.sample(0, torch.device("cpu"), g_b) for _ in range(500)])
+
+
+@pytest.mark.parametrize("bad", [3, 0, True, 4.5])
+def test_loop_count_max_below_target_or_not_an_int_is_rejected(bad):
+    with pytest.raises(ValueError, match="recycling_loop_count_max"):
+        RecyclingScheduler(_MockPretrainCfg(), target_loop_count=4,
+                           total_training_steps=1000, loop_count_max=bad)
+
+
+def test_huginn_uniform_sampling_with_jitter_from_the_config():
+    # Huginn reads "uniform" from the config (no sampling override) and gets the
+    # half-width from the shared loopie_loop_count_jitter field.
+    sched = RecyclingScheduler(
+        _MockPretrainCfg(recycling_loop_count_sampling="uniform",
+                         recycling_loop_count_curriculum="none"),
+        target_loop_count=3, total_training_steps=1000, jitter=2, loop_count_max=4,
+    )
+    g = torch.Generator().manual_seed(2)
+    samples = {sched.sample(0, torch.device("cpu"), g) for _ in range(2000)}
+    assert samples == {1, 2, 3, 4}  # U{1..5} clamped at 4
+
+
+def test_huginn_uniform_sampling_rejects_a_live_curriculum():
+    with pytest.raises(ValueError, match="curriculum"):
+        RecyclingScheduler(
+            _MockPretrainCfg(recycling_loop_count_sampling="uniform"),  # 1_sqrt default
+            target_loop_count=3, total_training_steps=1000, jitter=1,
+        )
+
+
+@pytest.mark.parametrize("sampling", ["fixed", "lognormal_poisson"])
+def test_jitter_is_rejected_outside_uniform_sampling(sampling):
+    with pytest.raises(ValueError, match="jitter"):
+        RecyclingScheduler(
+            _MockPretrainCfg(recycling_loop_count_sampling=sampling),
+            target_loop_count=3, total_training_steps=1000, jitter=1,
+        )

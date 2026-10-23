@@ -77,7 +77,7 @@ pretraining.repo_rope_warmup_steps: { backend: [pure_torch], advanced: true }
 # pretraining/recycling/scheduler.py's validators.
 pretraining.recycling_bptt: { backend: [pure_torch], advanced: true }
 pretraining.recycling_loop_count_sampling:
-  enum: [fixed, lognormal_poisson]
+  enum: [fixed, lognormal_poisson, uniform]
   backend: [pure_torch]
   advanced: true
 pretraining.recycling_loop_count_sigma: { backend: [pure_torch], advanced: true }
@@ -86,13 +86,19 @@ pretraining.recycling_loop_count_curriculum:
   backend: [pure_torch]
   advanced: true
 pretraining.recycling_loop_count_curriculum_steps: { backend: [pure_torch], advanced: true }
+pretraining.recycling_loop_count_max:
+  type: [integer, "null"]
+  minimum: 1
+  backend: [pure_torch]
+  advanced: true
 pretraining.recycling_pretraining_eval_loop_counts:
   type: [array, "null"]
   items: { type: integer }
   backend: [pure_torch]
   advanced: true
 
-# Loopie stochastic depth: only meaningful with model.use_loopie, pure-torch only.
+# Uniform loop-count jitter: Loopie stochastic depth, or the half-width of
+# Huginn's "uniform" sampling. Pure-torch only.
 pretraining.loopie_loop_count_jitter: { backend: [pure_torch], advanced: true, minimum: 0 }
 
 # NOBLE LR scaling: only meaningful with model.use_noble, which is pure-torch only.

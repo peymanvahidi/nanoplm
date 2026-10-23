@@ -56,20 +56,23 @@ These live under `pretraining:` and do nothing unless `recycling_loop_count > 1`
 ```yaml title="pretrain.yaml"
 pretraining:
   recycling_bptt: 8                                   # only the last 8 iterations get gradients
-  recycling_loop_count_sampling: "lognormal_poisson"  # fixed | lognormal_poisson
+  recycling_loop_count_sampling: "lognormal_poisson"  # fixed | lognormal_poisson | uniform
   recycling_loop_count_sigma: 0.5                     # spread of the sampled loop count
   recycling_loop_count_curriculum: "1_sqrt"           # none | linear | 1_sqrt
   recycling_loop_count_curriculum_steps: -1           # -1 = auto (25% of total training steps)
+  recycling_loop_count_max: null                      # null = no cap on the sampled loop count
   recycling_pretraining_eval_loop_counts: null        # null = eval at the target mean only
 ```
 
 | Key | Default | What it controls |
 | --- | --- | --- |
 | [`recycling_bptt`](/nanoplm/reference/pretrain/#pretrain-pretraining-recycling_bptt) | `8` | Truncated-BPTT depth. Only the last K iterations keep gradients, which is what keeps memory flat as the loop count rises. |
-| [`recycling_loop_count_sampling`](/nanoplm/reference/pretrain/#pretrain-pretraining-recycling_loop_count_sampling) | `lognormal_poisson` | `fixed` uses `recycling_loop_count` every step. `lognormal_poisson` samples a loop count per step around that mean, so the model learns to be useful at any depth. |
+| [`recycling_loop_count_sampling`](/nanoplm/reference/pretrain/#pretrain-pretraining-recycling_loop_count_sampling) | `lognormal_poisson` | `fixed` uses `recycling_loop_count` every step. `lognormal_poisson` samples a loop count per step around that mean, so the model learns to be useful at any depth. `uniform` draws it from `recycling_loop_count ± loopie_loop_count_jitter` and needs the curriculum set to `none`. |
 | [`recycling_loop_count_sigma`](/nanoplm/reference/pretrain/#pretrain-pretraining-recycling_loop_count_sigma) | `0.5` | Width of that distribution. Ignored when sampling is `fixed`. |
-| [`recycling_loop_count_curriculum`](/nanoplm/reference/pretrain/#pretrain-pretraining-recycling_loop_count_curriculum) | `1_sqrt` | Ramps the mean loop count up over training instead of starting deep. `none` disables the ramp. |
+| [`recycling_loop_count_curriculum`](/nanoplm/reference/pretrain/#pretrain-pretraining-recycling_loop_count_curriculum) | `1_sqrt` | Ramps the mean loop count up over training instead of starting deep. `none` disables the ramp. While the ramp's mean is 1, every step runs a single iteration. |
 | [`recycling_loop_count_curriculum_steps`](/nanoplm/reference/pretrain/#pretrain-pretraining-recycling_loop_count_curriculum_steps) | `-1` | Length of that ramp in optimizer steps. `-1` means 25% of the run. |
+| [`recycling_loop_count_max`](/nanoplm/reference/pretrain/#pretrain-pretraining-recycling_loop_count_max) | `null` | Clamps every sampled loop count. The log-normal Poisson tail is long: at a mean of 4, the 99th percentile is 12 and the largest of a million draws was 42. Must be at least `recycling_loop_count`. |
+| [`loopie_loop_count_jitter`](/nanoplm/reference/pretrain/#pretrain-pretraining-loopie_loop_count_jitter) | `0` | Half-width of the `uniform` support, between 1 and `recycling_loop_count - 1`. Must stay `0` for the other sampling modes. Shared with Loopie, where it sets the stochastic depth. |
 | [`recycling_pretraining_eval_loop_counts`](/nanoplm/reference/pretrain/#pretrain-pretraining-recycling_pretraining_eval_loop_counts) | `null` | A list, e.g. `[1, 4]`, evaluates at several depths each eval step: the cheapest way to see whether extra loops are actually buying accuracy. |
 
 ## Check compatibility before you run

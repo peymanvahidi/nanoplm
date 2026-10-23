@@ -3013,11 +3013,15 @@ def run_pure_pretraining(
             )
         else:
             _recycling_total_steps = total_steps
+        # The jitter field is shared with Loopie: it is the half-width of the
+        # "uniform" support for either looping mechanism. The cap is Huginn-only.
         recycling_scheduler = RecyclingScheduler(
             pretrain_config,
             target_loop_count=_model_cfg.recycling_loop_count,
             total_training_steps=_recycling_total_steps,
             curriculum_complete=_curriculum_complete,
+            jitter=_loopie_jitter,
+            loop_count_max=pretrain_config.recycling_loop_count_max,
         )
         # +999 offset keeps the r-sampling RNG stream distinct from the seed
         # used elsewhere (model init, data shuffling, dropout).
