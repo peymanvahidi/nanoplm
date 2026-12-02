@@ -1,8 +1,9 @@
-"""Sequence-packing and MLM collators for varlen flash attention.
+"""Sequence-packing, MLM and causal-LM collators for varlen flash attention.
 
 Key classes:
     ``DataCollatorWithFlattening`` -- production packing collator. Flattens inputs for flash-attention.
     ``ProtDataCollatorForLM`` -- standard padding-based MLM collator used for masking.
+    ``ProtDataCollatorForCausalLM`` -- padding-based next-token collator for the decoder.
 """
 
 import hashlib
@@ -350,6 +351,53 @@ class ProtDataCollatorForLM(DataCollatorForLanguageModeling):
         batch["labels"] = labels
 
         return batch
+
+
+class ProtDataCollatorForCausalLM:
+    """Next-token (decoder) collator.
+
+    A shard row is ``r1 .. rn </s>``. The collator turns it into::
+
+        input_ids = <s> r1 .. rn
+        labels    = r1 .. rn </s>
+
+    so the labels are already aligned with the logits (the model does no
+    shift), every residue and the end of the sequence are predicted, and the
+    row keeps its length: token packing and its budgets need no change.
+    Padding gets label -100. ``DataCollatorWithFlattening`` can wrap it.
+    """
+
+    def __init__(self, tokenizer, pad_to_multiple_of: Optional[int] = None):
+        if getattr(tokenizer, "padding_side", "right") != "right":
+            raise ValueError("ProtDataCollatorForCausalLM needs right padding.")
+        bos = tokenizer.convert_tokens_to_ids("<s>")
+        if bos is None or bos == tokenizer.unk_token_id:
+            raise ValueError("The tokenizer has no <s> token to start a sequence with.")
+        self.tokenizer = tokenizer
+        self.bos_token_id = int(bos)
+        self.pad_to_multiple_of = pad_to_multiple_of
+
+    def __call__(self, examples: List[dict]) -> Dict[str, torch.Tensor]:
+        batch = self.tokenizer.pad(
+            examples,
+            padding=True,
+            return_tensors="pt",
+            pad_to_multiple_of=self.pad_to_multiple_of,
+        )
+        tokens = batch["input_ids"].long()
+        attention_mask = batch["attention_mask"].long()
+        padding = attention_mask == 0
+
+        labels = tokens.masked_fill(padding, -100)
+        input_ids = tokens.roll(1, dims=1)
+        input_ids[:, 0] = self.bos_token_id
+        input_ids = input_ids.masked_fill(padding, self.tokenizer.pad_token_id)
+
+        return {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+            "labels": labels,
+        }
 
 
 # -------------------------------------------------------------------- #
