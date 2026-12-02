@@ -1,0 +1,141 @@
+# =============================================================================
+# Decoder (causal LM) pretraining configuration for nanoPLM
+# =============================================================================
+#
+# Generate:  nanoplm decoder get-yaml
+# Launch:    nanoplm decoder from-yaml
+#
+# Same layout and training loop as `nanoplm pretrain`. The model sees only
+# earlier residues and learns to predict the next one.
+# Any model / pretraining key from `nanoplm pretrain get-yaml` works here too,
+# except the MLM keys and these model features: Canon layers, paired heads.
+#
+# Data: the same shards as pretraining (`nanoplm data from-yaml`), made with
+# register_tokens: 0.
+# =============================================================================
+
+
+# =============================================================================
+# model — architecture
+# =============================================================================
+model:
+
+  # ── Architecture (edit these first) ───────────────────────────────────────
+
+  hidden_size: 1024
+  intermediate_size: 2048
+  num_hidden_layers: 16
+  num_attention_heads: 16
+  num_kv_heads: 8                       # GQA; equal to num_attention_heads = MHA
+  vocab_size: 32
+
+  # ── Norms & MLP ───────────────────────────────────────────────────────────
+
+  norm_type: "rmsnorm"                  # layernorm | rmsnorm
+  mlp_activation: "swiglu"              # swiglu | geglu | srelu
+  mlp_dropout: 0.0
+  mlp_bias: false
+  no_mlp_on_first_layer: false
+
+  # ── Attention basics ──────────────────────────────────────────────────────
+
+  attention_bias: false
+  attention_dropout: 0.0
+  classifier_activation: "gelu"         # relu | gelu | srelu
+  tie_word_embeddings: false            # share input embedding ↔ output decoder weights
+
+  # ── QK-norm & residual scales ─────────────────────────────────────────────
+
+  use_qk_norm: false                    # RMS-norm Q and K in attention
+  use_resid_lambdas: false              # per-layer residual scale
+  use_x0_lambdas: false                 # blend initial embedding x0 into each layer
+
+  # ── RoPE, layer pattern, fusion, init ─────────────────────────────────────
+
+  global_rope_theta: 40000.0            # RoPE base for full-attention layers
+  local_rope_theta: 10000.0             # RoPE base for sliding-window layers
+  attn_layer_pattern: 'F'               # F=full, S=sliding (looks back only); tiles over num_layers
+  fused_qkv: true
+  fused_up_gate: true
+  wo_init: "kaiming"                    # residual out-proj init: kaiming | zero
+
+
+# =============================================================================
+# pretraining — run, data, optimizer
+# =============================================================================
+pretraining:
+
+  # ── Paths & run identity ──────────────────────────────────────────────────
+
+  dataset_dir: "output/data/pretrain_data"
+  ckp_dir: "output/decoder_checkpoints"
+  project_name: "nanoplm-decoder"
+  run_name: "run"
+
+  # ── Batch (token-budget surface) ──────────────────────────────────────────
+
+  micro_batch_seqs: 128                 # sequences per GPU per forward (the VRAM knob)
+  global_batch_tokens: 1024000          # tokens per optimizer step
+  global_batch_warmup_steps: 0
+
+  # ── Duration + LR schedule ────────────────────────────────────────────────
+
+  lr_schedule: "wsd"                    # wsd | warmup_stable | cosine | linear
+  warmup_steps: 1000
+  stable_tokens: 9000000                # wsd only: tokens up to the pre-decay checkpoint (warmup included)
+  decay_tokens: 1000000                 # wsd only: additional anneal tokens
+  decay_shape: "1-sqrt"                 # 1-sqrt | linear
+  lr_decay_to_fraction: 0.1
+  # train_tokens: 10000000              # non-wsd single-phase budget (NOT used with wsd)
+
+  # ── Optimizer — shared & Adam side ────────────────────────────────────────
+
+  optimizer: "normuon"                  # adamw | stable_adamw | muon | normuon | nordion2
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  adam_epsilon: 1e-8
+  adam_learning_rate: 1e-4
+  adam_weight_decay: 0.0
+  max_grad_norm: 1
+
+  # ── Optimizer — matrix optimizers (muon | normuon | nordion2) ─────────────
+
+  muon_learning_rate: 1e-3
+  muon_weight_decay: 0.01
+
+  # ── Logging, eval, checkpoints ────────────────────────────────────────────
+
+  logging_steps: 25
+  eval_steps: 1000                      # eval loss = mean next-token loss on the val set
+  save_steps: 2500
+  seed: 42
+
+  # ── Data loading ──────────────────────────────────────────────────────────
+
+  num_workers: "auto"
+  prefetch_factor: 2
+  use_packing: true
+  use_static_inp_size: true
+
+  # ── Precision ─────────────────────────────────────────────────────────────
+
+  bf16: true
+  tf32: true
+
+  # ── Distributed ───────────────────────────────────────────────────────────
+
+  multi_gpu: true
+  distributed_mode: "fsdp"              # fsdp | hsdp | ddp
+  world_size: 'auto'
+
+
+# =============================================================================
+# resume — restart from a checkpoint
+# =============================================================================
+resume:
+
+  # ── Entry points ──────────────────────────────────────────────────────────
+
+  is_resume: false
+  checkpoint_dir: "output/decoder_checkpoints/run-1/checkpoint-1"
+  mode: "continue"                      # continue | decay (decay also needs decay_tokens + lr_decay_to_fraction)

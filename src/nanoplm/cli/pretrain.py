@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """
-nanoPLM CLI - Pretraining subcommands for MLM pretraining
+nanoPLM CLI - Pretraining subcommands for MLM (encoder) pretraining.
+
+``load_pretrain_setup`` and ``run_pretraining_setup`` are shared with the
+decoder CLI (``cli/decoder.py``).
 """
 
 import click
 import random
 import math
 import os
-from dataclasses import MISSING, fields
+from dataclasses import MISSING, dataclass, fields
 import numpy as np
 from typing import Optional, Dict, Any, Union
 from pathlib import Path
@@ -23,6 +26,7 @@ os.environ.setdefault("TORCHINDUCTOR_MIX_ORDER_REDUCTION", "0")
 import torch
 
 from nanoplm.pretraining.config import PretrainingConfig, ResumeConfig
+from nanoplm.pretraining.objectives import MaskedLMObjective, PretrainObjective
 from nanoplm.pretraining.pure_pipeline import run_pure_pretraining
 
 from nanoplm.pretraining.models.modern_bert.model import (
@@ -1325,17 +1329,43 @@ def from_yaml(config: str, pure_torch: bool):
     If resume.is_resume is True, training will resume from the given
     checkpoint using the hyperparameters in the 'pretraining' block.
     """
-    pretrain_yaml = Path(config).resolve()
+    raw = read_yaml(Path(config).resolve())
 
-    raw = read_yaml(pretrain_yaml)
+    _warn_pure_torch_flag(pure_torch)
+    _check_pure_torch_key(raw)
 
-    # Allow both nested and flat formats; prefer nested under key 'training'
+    setup = load_pretrain_setup(raw, MaskedLMObjective())
+    run_pretraining_setup(setup, PureProtModernBertMLM)
+
+
+@dataclass
+class PretrainSetup:
+    """A validated pretraining YAML, ready to build a model and run."""
+
+    pretrain_config: PretrainingConfig
+    model_config: ProtModernBertMLMConfig
+    resume_config: ResumeConfig
+    manifest: DataManifest
+
+
+def load_pretrain_setup(raw: Dict[str, Any], objective: PretrainObjective) -> PretrainSetup:
+    """Load and validate the model/pretraining/resume blocks of a YAML.
+
+    Shared by the encoder (``nanoplm pretrain``) and decoder (``nanoplm decoder``)
+    pipelines. ``objective`` refuses pretraining keys that only another
+    objective reads, so a setting is never silently ignored.
+    """
     pretrain_dict = raw.get("pretraining")
     model_dict = raw.get("model")
     resume_dict = raw.get("resume")
 
-    _warn_pure_torch_flag(pure_torch)
-    _check_pure_torch_key(raw)
+    foreign = objective.foreign_config_keys(pretrain_dict or {})
+    if foreign:
+        one = len(foreign) == 1
+        raise ValueError(
+            f"pretraining: {', '.join(foreign)} {'is' if one else 'are'} not used "
+            f"by the {objective.name} objective. Remove {'it' if one else 'them'}."
+        )
 
     # validate and load config
     pretrain_config = _load_pretrain_config(pretrain_dict)
@@ -1366,8 +1396,17 @@ def from_yaml(config: str, pure_torch: bool):
     _populate_batch_setup(pretrain_config)
 
     manifest = _load_manifest_and_inject(pretrain_config, model_config)
-    _set_seed_for_init(pretrain_config.seed)
-    model = PureProtModernBertMLM(config=model_config)
+    return PretrainSetup(pretrain_config, model_config, resume_config, manifest)
+
+
+def run_pretraining_setup(setup: PretrainSetup, model_cls) -> None:
+    """Build ``model_cls`` from ``setup`` and run the shared training loop.
+
+    The model picks the objective: a decoder trains as a causal LM.
+    """
+    model_config = setup.model_config
+    _set_seed_for_init(setup.pretrain_config.seed)
+    model = model_cls(config=model_config)
 
     model_parameters = list(filter(lambda p: p.requires_grad, model.parameters()))
     total_params = sum(p.numel() for p in model_parameters)
@@ -1382,10 +1421,11 @@ def from_yaml(config: str, pure_torch: bool):
         logger.info(f"Active Parameters (per token): {total_params - inactive}")
     logger.info(f"Flash attention available: {is_flash_attention_available()}")
 
+    resume_config = setup.resume_config
     run_pure_pretraining(
         model=model,
-        pretrain_config=pretrain_config,
-        manifest=manifest,
+        pretrain_config=setup.pretrain_config,
+        manifest=setup.manifest,
         resume_config=resume_config if resume_config.is_resume else None,
     )
 

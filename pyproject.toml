@@ -55,6 +55,7 @@ nanoplm = "nanoplm.cli:cli"
 nanoplm-data = "nanoplm.cli.data:data"
 nanoplm-distill = "nanoplm.cli.distill:distill"
 nanoplm-pretrain = "nanoplm.cli.pretrain:pretrain"
+nanoplm-decoder = "nanoplm.cli.decoder:decoder"
 nanoplm-eval = "nanoplm.cli.eval:eval"
 
 [project.optional-dependencies]
