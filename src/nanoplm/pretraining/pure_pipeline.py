@@ -62,12 +62,14 @@ from torch.utils.data.distributed import DistributedSampler
 
 from nanoplm.data.infra.manifest import validate_manifest_for_pipeline, DataManifest
 from nanoplm.pretraining.collator import (
-    eval_masking_kwargs_from_config,
     DataCollatorWithFlattening,
-    ProtDataCollatorForLM,
     _bucket_ceiling,
     build_power_of_two_buckets,
-    mlm_masking_kwargs_from_config,
+)
+from nanoplm.pretraining.objectives import (
+    PretrainObjective,
+    check_checkpoint_objective,
+    objective_for_model,
 )
 from nanoplm.data.datasets.pretrain import ShardedDataset, TokenPackingDataset, packing_sampler
 from nanoplm.data.datasets.cluster_sampled import ClusterSampledDataset, open_train_dataset
@@ -85,7 +87,10 @@ from nanoplm.pretraining.models.modern_bert.modeling import (
     check_mhc_checkpoint,
 )
 from nanoplm.pretraining.models.modern_bert.moe import check_moe_checkpoint
-from nanoplm.pretraining.models.modern_bert.pure_model import PureProtModernBertMLM
+from nanoplm.pretraining.models.modern_bert.pure_model import (
+    PureProtModernBertCLM,
+    PureProtModernBertMLM,
+)
 from nanoplm.pretraining.optim import (
     CUSTOM_PE,
     GNS,
@@ -1758,12 +1763,6 @@ def _create_optimizer(model, cfg, distributed_mesh=None):
     raise ValueError(f"Invalid optimizer: {cfg.optimizer}. Supported: [adamw, stable_adamw, muon, normuon, nordion2]")
 
 
-def _mlm_extra_excluded_token_ids(tokenizer, cfg):
-    if bool(getattr(cfg, "mlm_standard_amino_acids_only", True)):
-        return getattr(tokenizer, "NON_STANDARD_AA_TOKEN_IDS", None)
-    return None
-
-
 class _SchedulerGroup:
     """Wraps two LambdaLR schedulers (muon + adamw) for MuonAdamWGroup.
 
@@ -2177,6 +2176,7 @@ def _save_checkpoint(
     decay_steps: Optional[int] = None,
     world_size: Optional[int] = None,
     num_workers: Optional[int] = None,
+    objective: Optional[str] = None,
 ) -> None:
     ckpt = Path(output_dir) / _checkpoint_dir_name(global_step, phase)
 
@@ -2256,6 +2256,9 @@ def _save_checkpoint(
         training_state["world_size"] = int(world_size)
     if num_workers is not None:
         training_state["num_workers"] = int(num_workers)
+    # mlm | clm: resume and eval refuse a checkpoint of the other kind.
+    if objective is not None:
+        training_state["objective"] = objective
     (ckpt / "training_state.json").write_text(
         json.dumps(training_state, indent=2),
         encoding="utf-8",
@@ -2838,11 +2841,23 @@ def _mixture_eval(mixture, eval_loop_counts, target_r, model, device, distribute
 # ---------------------------------------------------------------------------
 
 def run_pure_pretraining(
-    model: PureProtModernBertMLM,
+    model: PureProtModernBertMLM | PureProtModernBertCLM,
     pretrain_config: PretrainingConfig,
     manifest: DataManifest,
     resume_config: Optional[ResumeConfig] = None,
+    objective: Optional[PretrainObjective] = None,
 ) -> None:
+    """Pretrain ``model`` on the dataset in ``pretrain_config``.
+
+    The loop is shared by the encoder and decoder pipelines; ``objective``
+    holds what differs (batches, logging). Left None, it follows the model:
+    causal LM for a decoder, masked LM otherwise.
+    """
+    if objective is None:
+        objective = objective_for_model(model)
+    objective.check_model(model)
+    if resume_config is not None and resume_config.is_resume:
+        check_checkpoint_objective(resume_config.checkpoint_dir, objective.name)
 
     # Set allocator config (respect existing user settings)
     os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
@@ -2920,32 +2935,7 @@ def run_pure_pretraining(
 
     use_packing = bool(pretrain_config.use_packing)
     use_static_inp_size = bool(pretrain_config.use_static_inp_size and use_packing)
-    mlm_standard_amino_acids_only = bool(
-        getattr(pretrain_config, "mlm_standard_amino_acids_only", True)
-    )
-    mlm_extra_excluded_token_ids = _mlm_extra_excluded_token_ids(
-        tokenizer, pretrain_config
-    )
-    logger.info(
-        "MLM token policy: %s",
-        "standard amino acids only"
-        if mlm_standard_amino_acids_only
-        else "legacy all non-special tokens",
-    )
-    mlm_token_policy = (
-        "standard amino acids only"
-        if mlm_standard_amino_acids_only
-        else "legacy all non-special tokens"
-    )
-    if getattr(pretrain_config, "mlm_masking_strategy", "token") == "span":
-        logger.info(
-            "MLM masking strategy: span (mean_length=%s, max_length=%s, token_policy=%s)",
-            pretrain_config.mlm_span_mean_length,
-            pretrain_config.mlm_span_max_length,
-            mlm_token_policy,
-        )
-    else:
-        logger.info("MLM masking strategy: token")
+    objective.log_setup(pretrain_config)
 
     # MoE guard rails.
     if getattr(model.config, "use_moe", False):
@@ -3070,16 +3060,7 @@ def run_pure_pretraining(
             # shard and drops its own partial last batch.
             num_workers=num_workers,
         )
-        inner_collator = ProtDataCollatorForLM(
-            tokenizer=tokenizer,
-            mlm_probability=pretrain_config.mlm_probability,
-            mask_token_probability=pretrain_config.mask_replace_prob,
-            random_token_probability=pretrain_config.random_token_prob,
-            keep_probability=pretrain_config.keep_probability,
-            standard_amino_acids_only=mlm_standard_amino_acids_only,
-            extra_excluded_token_ids=mlm_extra_excluded_token_ids,
-            **mlm_masking_kwargs_from_config(pretrain_config),
-        )
+        inner_collator = objective.train_collator(tokenizer, pretrain_config)
         if use_static_inp_size:
             min_tokens_per_seq = max(
                 1,
@@ -3114,16 +3095,7 @@ def run_pure_pretraining(
                 f"target={tokens_per_micro:,} tokens"
             )
     else:
-        collator = ProtDataCollatorForLM(
-            tokenizer=tokenizer,
-            mlm_probability=pretrain_config.mlm_probability,
-            mask_token_probability=pretrain_config.mask_replace_prob,
-            random_token_probability=pretrain_config.random_token_prob,
-            keep_probability=pretrain_config.keep_probability,
-            standard_amino_acids_only=mlm_standard_amino_acids_only,
-            extra_excluded_token_ids=mlm_extra_excluded_token_ids,
-            **mlm_masking_kwargs_from_config(pretrain_config),
-        )
+        collator = objective.train_collator(tokenizer, pretrain_config)
         if train_shuffle:
             train_sampler = DistributedSampler(train_ds, shuffle=True, seed=pretrain_config.seed) if distributed else RandomSampler(train_ds)
         else:
@@ -3360,16 +3332,7 @@ def run_pure_pretraining(
         optimizer_dist = dist.group.WORLD
 
     # ---- DataLoaders ----
-    # Eval masking is deliberately NOT the training masking. See
-    # eval_masking_kwargs_from_config: scoring an arm on the task it was
-    # trained on makes masking-recipe arms incomparable to the base.
-    eval_collator = ProtDataCollatorForLM(
-        tokenizer=tokenizer,
-        standard_amino_acids_only=mlm_standard_amino_acids_only,
-        extra_excluded_token_ids=mlm_extra_excluded_token_ids,
-        deterministic_seed=getattr(pretrain_config, "eval_mask_seed", None),
-        **eval_masking_kwargs_from_config(pretrain_config),
-    )
+    eval_collator = objective.eval_collator(tokenizer, pretrain_config)
 
     dl_kwargs = dict(
         num_workers=num_workers,
@@ -4084,6 +4047,7 @@ def run_pure_pretraining(
             achieved_global_batch_tokens=achieved_global_batch_tokens,
             stable_steps=horizon.stable_steps, decay_steps=horizon.decay_steps,
             world_size=effective_world_size, num_workers=num_workers,
+            objective=objective.name,
             phase=phase,
             **over,
         )

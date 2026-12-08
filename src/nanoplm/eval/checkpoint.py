@@ -17,6 +17,7 @@ from nanoplm.pretraining.models.modern_bert.model import ProtModernBertMLMConfig
 from nanoplm.pretraining.models.modern_bert.modeling import check_mhc_checkpoint
 from nanoplm.pretraining.models.modern_bert.moe import check_moe_checkpoint
 from nanoplm.pretraining.models.modern_bert.pure_model import PureProtModernBertMLM
+from nanoplm.pretraining.objectives import MaskedLMObjective, check_checkpoint_objective
 from nanoplm.pretraining.utils import checkpoint_step as _checkpoint_step
 from nanoplm.utils.common import git_sha
 from nanoplm.utils.logger import logger
@@ -297,6 +298,8 @@ def load_checkpoint(
 
     if not model_path.exists():
         raise FileNotFoundError(f"Checkpoint not found: {model_path}")
+    # Eval embeds with bidirectional attention; a decoder would load but score wrong.
+    check_checkpoint_objective(checkpoint_dir, MaskedLMObjective.name)
 
     logger.info(f"Loading pure-torch checkpoint from {model_path} ...")
     state_dict = torch.load(model_path, map_location="cpu", weights_only=True)

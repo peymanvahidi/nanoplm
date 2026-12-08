@@ -66,6 +66,26 @@ _NOBLE_TARGET_ROLES: dict[str, frozenset[str]] = {
 }
 
 
+# Features that are not causal yet. A decoder refuses them rather than letting a
+# token see the ones after it. Drop an entry once its feature has a causal path.
+_NON_CAUSAL_FEATURES: dict[str, str] = {
+    "use_canon_layers": "Canon convolutions are centred, so they read later tokens",
+    "use_paired_head_attention": "paired heads have no causal mask yet",
+}
+
+
+def _check_causal_compatible(config: "ModernBertConfig") -> None:
+    bad = [
+        f"{name} ({why})"
+        for name, why in _NON_CAUSAL_FEATURES.items()
+        if getattr(config, name)
+    ]
+    if bad:
+        raise ValueError(
+            "A causal (decoder) model does not support: " + "; ".join(bad) + "."
+        )
+
+
 @dataclass
 class ModernBertConfig:
     vocab_size: int = 50368
@@ -128,6 +148,9 @@ class ModernBertConfig:
     use_diff_attn_v2: bool = False
     use_paired_head_attention: bool = False
     attn_layer_pattern: Optional[str] = None
+    # Causal (decoder) attention: a token sees itself and earlier tokens only.
+    # Set by the decoder model class, never by the encoder pipeline.
+    is_causal: bool = False
     # When False, Q/K/V use separate nn.Linear modules instead of a single Wqkv.
     # This keeps Muon orthogonalization independent per subspace.
     fused_qkv: bool = True
@@ -208,6 +231,8 @@ class ModernBertConfig:
                 "hidden_size must be divisible by num_attention_heads: "
                 f"{self.hidden_size} vs {self.num_attention_heads}"
             )
+        if self.is_causal:
+            _check_causal_compatible(self)
         # Recycling validation
         if not isinstance(self.recycling_loop_count, int) or self.recycling_loop_count < 1:
             raise ValueError(

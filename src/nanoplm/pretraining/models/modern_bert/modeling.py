@@ -97,14 +97,30 @@ def _diff_attn_v2(
     return attn1 - torch.sigmoid(lam).unsqueeze(-1) * attn2
 
 
+def _causal_mask(seq_len: int, device: torch.device) -> torch.Tensor:
+    """(1, 1, S, S) bool mask: query i attends to keys 0..i."""
+    return torch.ones(seq_len, seq_len, dtype=torch.bool, device=device).tril()[
+        None, None
+    ]
+
+
 def _full_attention_mask(
     attention_mask: Optional[torch.Tensor],
+    causal: bool = False,
 ) -> Optional[torch.Tensor]:
+    """Padding mask for full-attention layers, or None when nothing is masked.
+
+    A causal model with no padding also gets None: the attention layer then
+    asks SDPA for ``is_causal=True``, which keeps the fused kernels.
+    """
     if attention_mask is None:
         return None
     if attention_mask.bool().all():
         return None
-    return attention_mask[:, None, None, :].bool()
+    mask = attention_mask[:, None, None, :].bool()
+    if causal:
+        mask = mask & _causal_mask(attention_mask.shape[-1], attention_mask.device)
+    return mask
 
 
 def _sliding_attention_mask(
@@ -112,10 +128,14 @@ def _sliding_attention_mask(
     seq_len: int,
     sliding_window: int,
     device: torch.device,
+    causal: bool = False,
 ) -> torch.Tensor:
     q = torch.arange(seq_len, device=device)[:, None]
     kv = torch.arange(seq_len, device=device)[None, :]
-    mask = (q - kv).abs() <= sliding_window
+    if causal:
+        mask = ((q - kv) >= 0) & ((q - kv) <= sliding_window)
+    else:
+        mask = (q - kv).abs() <= sliding_window
     mask = mask[None, None, :, :]
 
     if attention_mask is not None and not attention_mask.bool().all():
@@ -401,6 +421,7 @@ class ModernBertAttention(nn.Module):
         self.scale = self.head_dim**-0.5
         self.use_diff_attn_v2 = config.use_diff_attn_v2
         self.use_paired_head_attention = config.use_paired_head_attention
+        self.is_causal = config.is_causal
 
         # GQA: num_kv_heads <= num_heads. MHA when num_kv_heads == num_heads.
         self.num_kv_heads = config.num_kv_heads
@@ -544,6 +565,9 @@ class ModernBertAttention(nn.Module):
             k = k.to(v.dtype)
         if self.num_q_heads != self.num_kv_heads:
             k = k.repeat_interleave(self.num_q_heads // self.num_kv_heads, dim=1)
+        if self.is_causal and attn_mask is None:
+            # The kernel got is_causal=True instead of a mask; mirror it here.
+            attn_mask = _causal_mask(q.shape[-2], q.device)
         with torch.autocast(device_type=q.device.type, enabled=False):
             return self._softmax_scores(q, k, attn_mask)
 
@@ -701,6 +725,7 @@ class ModernBertAttention(nn.Module):
             max_seqlen_k=max_s,
             softmax_scale=self.scale,
             window_size=window_size,
+            causal=self.is_causal,
         )
         if _FLASH_HAS_DROPOUT:
             kwargs["dropout_p"] = self.dropout if self.training else 0.0
@@ -821,6 +846,9 @@ class ModernBertAttention(nn.Module):
             attn_mask=attn_mask,
             dropout_p=(self.dropout if self.training else 0.0),
             scale=self.scale,
+            # A causal model's masks already hold the causal part; with no mask
+            # (no padding, full layer) SDPA applies it itself.
+            is_causal=(self.is_causal and attn_mask is None),
             enable_gqa=(self.num_q_heads != self.num_kv_heads),
         )
 
@@ -2226,11 +2254,13 @@ class ModernBertModel(nn.Module):
                     else (cos_s[0, _position_ids], sin_s[0, _position_ids])
                 ),
             }
+            # (left, right) in flash-attn terms; a causal model looks back only.
+            right = 0 if self.config.is_causal else None
             windows = {
-                "full_attention": (-1, -1),
+                "full_attention": (-1, -1 if right is None else right),
                 "sliding_attention": (
                     self.config.sliding_window,
-                    self.config.sliding_window,
+                    self.config.sliding_window if right is None else right,
                 ),
             }
 
@@ -2417,12 +2447,15 @@ class ModernBertModel(nn.Module):
         x0 = x if self.x0_lambdas is not None else None
 
         attn_masks = {
-            "full_attention": _full_attention_mask(attention_mask),
+            "full_attention": _full_attention_mask(
+                attention_mask, causal=self.config.is_causal
+            ),
             "sliding_attention": _sliding_attention_mask(
                 attention_mask,
                 seq_len=seq_len,
                 sliding_window=self.config.sliding_window,
                 device=device,
+                causal=self.config.is_causal,
             ),
         }
 
@@ -3046,6 +3079,24 @@ class ModernBertForMaskedLM(nn.Module):
             for p in self.parameters()
             if (p.requires_grad or not only_trainable)
         )
+
+
+class ModernBertForCausalLM(ModernBertForMaskedLM):
+    """Decoder: the same backbone and LM head, with causal attention.
+
+    Forward and loss are ModernBertForMaskedLM's, so every path (packed,
+    varlen, SDPA) and every backbone feature carries over. ``labels`` must
+    already be aligned with the logits, ``labels[t]`` being the token at
+    ``t + 1``: the collator does the shift (ProtDataCollatorForCausalLM), so a
+    packed batch never scores a token against the next sequence.
+
+    Decoder-only additions (generation, a KV cache) belong in this class.
+    """
+
+    def __init__(self, config: ModernBertConfig):
+        if not config.is_causal:
+            raise ValueError("ModernBertForCausalLM needs a config with is_causal=True.")
+        super().__init__(config)
 
 
 def map_hf_state_dict_to_pure(
